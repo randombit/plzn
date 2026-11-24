@@ -179,6 +179,7 @@ pub struct UutBlock {
     pub initial_timeout_ms: Option<u32>,
     pub dtls_max_retransmissions: Option<u32>,
     pub dtls_max_timeout_ms: Option<u32>,
+    pub dtls_flight_timeout_ms: Option<u32>,
     pub dtls_require_cookie: Option<bool>,
     pub dtls_epoch0_restart: Option<bool>,
     pub dtls_max_hello_verify_requests: Option<u32>,

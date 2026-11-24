@@ -1345,6 +1345,10 @@ void configure_ctx(SSL_CTX* ctx, const ShimConfig& cfg) {
       if(cfg.dtls_max_hello_verify_requests.has_value()) {
          report_unsupported("dtls_max_hello_verify_requests", "OpenSSL does not bound the HelloVerifyRequests a client answers");
       }
+      if(cfg.dtls_flight_timeout_ms.has_value()) {
+         report_unsupported("dtls_flight_timeout_ms",
+                            "OpenSSL does not enforce a DTLS 1.3 per-flight timeout");
+      }
    }
    // DTLS server: perform the cookie exchange during SSL_accept, matching the
    // Botan shim: the HelloVerifyRequest of RFC 6347 4.2.1 in DTLS 1.2, which

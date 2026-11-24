@@ -1674,6 +1674,7 @@ reachable through `uut`:
 | `uut` field | Botan policy method | OpenSSL |
 |-------------|---------------------|---------|
 | `initial_timeout_ms`, `dtls_max_timeout_ms` | `dtls_initial_timeout`, `dtls_maximum_timeout` | the virtual-clock retransmit schedule (`DTLS_set_timer_cb`, doubling, capped) |
+| `dtls_flight_timeout_ms` | `dtls_flight_timeout` (DTLS 1.3 per-flight guard timer) | unsupported (SKIPs) |
 | `dtls_max_retransmissions` | `dtls_maximum_retransmissions` (the handshake gives up past it) | the budget the timer callback enforces before it stops re-sending |
 | `dtls_max_hello_verify_requests` | `dtls_maximum_hello_verify_requests` | unsupported (SKIPs) |
 | `dtls_require_cookie` | `dtls_server_require_cookie_exchange` | `SSL_OP_COOKIE_EXCHANGE` (DTLS 1.3: the HelloRetryRequest cookie; the shim defaults it off there) |

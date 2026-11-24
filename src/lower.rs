@@ -3287,6 +3287,7 @@ fn lower_with_binding(
             initial_timeout_ms: u.initial_timeout_ms,
             dtls_max_retransmissions: u.dtls_max_retransmissions,
             dtls_max_timeout_ms: u.dtls_max_timeout_ms,
+            dtls_flight_timeout_ms: u.dtls_flight_timeout_ms,
             dtls_require_cookie: u.dtls_require_cookie,
             dtls_epoch0_restart: u.dtls_epoch0_restart,
             dtls_max_hello_verify_requests: u.dtls_max_hello_verify_requests,

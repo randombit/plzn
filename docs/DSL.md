@@ -206,7 +206,7 @@ Omitted options leave their defaults to the harness/shim unless stated below.
 | `records_per_traffic_key`, `min_key_update_interval_ms` | `u32` |
 | `compress_certificate`, `raw_public_key` | `bool` |
 | `server_certificate_types`, `client_certificate_types` | Lists of `x509` and/or `raw_public_key`, without duplicates |
-| `mtu`, `initial_timeout_ms`, `dtls_max_retransmissions`, `dtls_max_timeout_ms` | `u32` |
+| `mtu`, `initial_timeout_ms`, `dtls_max_retransmissions`, `dtls_max_timeout_ms`, `dtls_flight_timeout_ms` | `u32` |
 | `dtls_max_hello_verify_requests` | `u32` |
 | `dtls_require_cookie`, `dtls_epoch0_restart` | `bool` |
 | `psk_identity` | String |

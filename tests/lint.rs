@@ -1658,6 +1658,7 @@ plzn tls "dtls/steps" {
     initial_timeout_ms: 1
     dtls_max_retransmissions: 2
     dtls_max_timeout_ms: 8
+    dtls_flight_timeout_ms: 5000
     dtls_require_cookie: false
     dtls_epoch0_restart: true
     dtls_max_hello_verify_requests: 4

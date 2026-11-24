@@ -855,6 +855,10 @@ void refuse_unsupported(const ShimConfig& cfg) {
          report_unsupported("dtls_max_hello_verify_requests",
                             "LibreSSL does not bound the HelloVerifyRequests a client answers");
       }
+      if(cfg.dtls_flight_timeout_ms.has_value()) {
+         report_unsupported("dtls_flight_timeout_ms",
+                            "LibreSSL does not enforce a DTLS per-flight timeout");
+      }
    }
 
    // Chains: one per slot (RSA, ECC), no Ed25519 / RSA-PSS.

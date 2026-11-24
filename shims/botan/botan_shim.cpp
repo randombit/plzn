@@ -1224,6 +1224,10 @@ int main(int argc, char* argv[]) {
    if(cfg.requests_dtls13()) {
       plzn::report_unsupported("versions", "Botan does not currently implement DTLS 1.3");
    }
+   if(cfg.dtls_flight_timeout_ms.has_value()) {
+      plzn::report_unsupported("dtls_flight_timeout_ms",
+                               "DTLS 1.3 flight timeout is not supported by this in-tree shim");
+   }
    if(!cfg.is_dtls() &&
       (cfg.min_version.value_or(0x0303) < 0x0303 || cfg.max_version.value_or(0x0304) < 0x0303)) {
       plzn::report_unsupported("versions", "Botan 3 does not implement TLS 1.0 or TLS 1.1");

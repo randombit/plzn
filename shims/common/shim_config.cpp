@@ -273,6 +273,9 @@ ShimConfig ShimConfig::from_json(const JsonValue& root) {
       if(d->find("max_timeout_ms") != nullptr) {
          c.dtls_max_timeout_ms = static_cast<uint32_t>(d->int_or("max_timeout_ms", 0));
       }
+      if(d->find("flight_timeout_ms") != nullptr) {
+         c.dtls_flight_timeout_ms = static_cast<uint32_t>(d->int_or("flight_timeout_ms", 0));
+      }
       c.dtls_require_cookie = opt_bool(*d, "require_cookie");
       c.dtls_epoch0_restart = opt_bool(*d, "epoch0_restart");
       if(d->find("max_hello_verify_requests") != nullptr) {
