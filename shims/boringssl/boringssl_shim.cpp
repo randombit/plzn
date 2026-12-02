@@ -305,8 +305,8 @@ void preflight(const ShimConfig& cfg) {
    if(cfg.compress_certificate || !cfg.credentials.ocsp_file.empty()) {
       report_unsupported("credentials", "certificate compression and OCSP stapling are not wired in the BoringSSL shim yet");
    }
-   if(cfg.dtls_max_retransmissions || cfg.dtls_max_timeout_ms || cfg.dtls_require_cookie ||
-      cfg.dtls_epoch0_restart || cfg.dtls_max_hello_verify_requests) {
+   if(cfg.dtls_max_retransmissions || cfg.dtls_max_timeout_ms || cfg.dtls_flight_timeout_ms ||
+      cfg.dtls_require_cookie || cfg.dtls_epoch0_restart || cfg.dtls_max_hello_verify_requests) {
       report_unsupported("dtls", "the requested DTLS policy control has no BoringSSL API mapping");
    }
    if(cfg.records_per_traffic_key || cfg.extended_master_secret ||

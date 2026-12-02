@@ -525,6 +525,9 @@ pub struct DtlsField {
     /// Botan `dtls_maximum_timeout`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_timeout_ms: Option<u32>,
+    /// Botan `dtls_flight_timeout` (DTLS 1.3 per-flight guard timer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight_timeout_ms: Option<u32>,
     /// Botan `dtls_server_require_cookie_exchange` / OpenSSL SSL_OP_COOKIE_EXCHANGE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_cookie: Option<bool>,
@@ -895,6 +898,7 @@ impl ShimConfig {
                 || u.initial_timeout_ms.is_some()
                 || u.dtls_max_retransmissions.is_some()
                 || u.dtls_max_timeout_ms.is_some()
+                || u.dtls_flight_timeout_ms.is_some()
                 || u.dtls_require_cookie.is_some()
                 || u.dtls_epoch0_restart.is_some()
                 || u.dtls_max_hello_verify_requests.is_some()
@@ -904,6 +908,7 @@ impl ShimConfig {
                     initial_timeout_ms: u.initial_timeout_ms.unwrap_or(400),
                     max_retransmissions: u.dtls_max_retransmissions,
                     max_timeout_ms: u.dtls_max_timeout_ms,
+                    flight_timeout_ms: u.dtls_flight_timeout_ms,
                     require_cookie: u.dtls_require_cookie,
                     epoch0_restart: u.dtls_epoch0_restart,
                     max_hello_verify_requests: u.dtls_max_hello_verify_requests,

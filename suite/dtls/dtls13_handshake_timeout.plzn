@@ -1,0 +1,262 @@
+# DTLS 1.3 flight guard timeout: retransmissions stop once the peer has
+# acknowledged all records of an outstanding flight, explicitly via an ACK or
+# implicitly via part of its next flight (RFC 9147 7.1/7.2). A blanket flight
+# timeout guards the exchange from there on: if the peer acknowledges a flight
+# but then stalls -- before completing its next flight or before acknowledging
+# the flight that ends the exchange -- the connection is torn down instead of
+# being stuck indefinitely.
+#
+# The flight guard is cancelled when the interaction has succeeded: the awaited
+# flight of the peer arrives, or the ACK of a flight that ends the exchange (the
+# client's final handshake flight, NewSessionTickets, a KeyUpdate) is received.
+#
+# Scoped to Botan via the `dtls_flight_timeout_ms` policy knob; other backends
+# do not implement a per-flight guard timeout and skip via `unsupported_config`.
+
+plzn tls "dtls13/server-handshake-timeout-after-acked-flight" {
+  syntax 1.1
+  rfc 9147 section 5.8
+  chain: [default]
+  uut server {
+    versions: [dtls13]
+    initial_timeout_ms: 400
+    session_tickets: 0
+    dtls_flight_timeout_ms: 5000
+  }
+  flow {
+    send ClientHello
+    suppress_ack
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send_ack all
+    expect next_timeout 5s
+    advance_clock 4s
+    expect next_timeout 1s
+    advance_clock 1s
+  }
+  expect timeout
+}
+
+plzn tls "dtls13/server-handshake-timeout-after-partial-client-flight" {
+  syntax 1.1
+  rfc 9147 section 5.8
+  chain: [default]
+  uut server {
+    versions: [dtls13]
+    initial_timeout_ms: 400
+    session_tickets: 0
+    dtls_flight_timeout_ms: 5000
+  }
+  flow {
+    send ClientHello { +ext key_share = raw "0000" }
+    recv HelloRetryRequest
+    send ClientHello @ fragment 32 hold_all
+    expect next_timeout 100ms
+    advance_clock 100ms
+    expect_ack
+    expect next_timeout 4900ms
+    advance_clock 4900ms
+  }
+  expect timeout
+}
+
+plzn tls "dtls13/server-handshake-timeout-after-partial-client-auth-flight" {
+  syntax 1.1
+  rfc 9147 section 5.8
+  chain: [default]
+  client_chain: [rsa_2048]
+  uut server {
+    versions: [dtls13]
+    initial_timeout_ms: 400
+    require_client_cert: true
+    session_tickets: 0
+    dtls_flight_timeout_ms: 5000
+  }
+  flow {
+    send ClientHello
+    suppress_ack
+    recv ServerHello
+    recv EncryptedExtensions
+    recv CertificateRequest
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Certificate
+    expect next_timeout 100ms
+    advance_clock 100ms
+    expect_ack
+    expect next_timeout 4900ms
+    advance_clock 4900ms
+  }
+  expect timeout
+}
+
+plzn tls "dtls13/client-handshake-timeout-after-partial-server-flight" {
+  syntax 1.1
+  rfc 9147 section 5.8
+  chain: [default]
+  uut client {
+    versions: [dtls13]
+    initial_timeout_ms: 400
+    dtls_flight_timeout_ms: 5000
+  }
+  flow {
+    recv ClientHello
+    send ServerHello
+    send EncryptedExtensions
+    expect next_timeout 100ms
+    advance_clock 100ms
+    expect_ack
+    expect next_timeout 4900ms
+    advance_clock 4900ms
+  }
+  expect timeout
+}
+
+plzn tls "dtls13/client-flight-timeout-precedes-retransmission-schedule" {
+  syntax 1.1
+  rfc 9147 section 5.8
+  chain: [default]
+  uut client {
+    versions: [dtls13]
+    initial_timeout_ms: 400
+    dtls_flight_timeout_ms: 5000
+  }
+  flow {
+    # No ACK at all: the retransmission schedule runs while the blanket flight
+    # timeout ticks down. The flight timeout precedes the schedule's next
+    # retransmission and tears the connection down without a further
+    # retransmission.
+    recv ClientHello
+    expect next_timeout 400ms
+    advance_clock 400ms
+    expect_retransmit
+    expect next_timeout 800ms
+    advance_clock 800ms
+    expect_retransmit
+    expect next_timeout 1600ms
+    advance_clock 1600ms
+    expect_retransmit
+    expect next_timeout 2200ms
+    advance_clock 2200ms
+  }
+  expect timeout
+}
+
+plzn tls "dtls13/server-handshake-timeout-cancelled-on-completion" {
+  syntax 1.1
+  rfc 9147 section 5.8
+  chain: [default]
+  uut server {
+    versions: [dtls13]
+    initial_timeout_ms: 400
+    session_tickets: 0
+    dtls_flight_timeout_ms: 5000
+  }
+  flow {
+    send ClientHello
+    suppress_ack
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send_ack all
+    expect next_timeout 5s
+    advance_clock 3s
+    expect next_timeout 2s
+    send Finished
+    expect_ack
+    advance_clock 5s
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/client-handshake-timeout-cancelled-on-completion" {
+  syntax 1.1
+  rfc 9147 section 5.8
+  chain: [default]
+  uut client {
+    versions: [dtls13]
+    initial_timeout_ms: 400
+    dtls_flight_timeout_ms: 5000
+  }
+  flow {
+    recv ClientHello
+    send ServerHello
+    send EncryptedExtensions
+    send Certificate
+    send CertificateVerify
+    send Finished
+    suppress_ack
+    recv Finished
+    expect next_timeout 400ms
+    send_ack all
+    expect no_timeout
+    advance_clock 6s
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/server-ticket-flight-timeout-cancelled-on-ack" {
+  syntax 1.1
+  rfc 9147 section 5.8
+  chain: [default]
+  uut server {
+    versions: [dtls13]
+    initial_timeout_ms: 400
+    session_tickets: 1
+    dtls_flight_timeout_ms: 5000
+  }
+  flow handshake {
+    send ClientHello { +ext psk_key_exchange_modes = [psk_dhe_ke] }
+    suppress_ack
+    recv NewSessionTicket
+    expect next_timeout 400ms
+    send_ack all
+    expect no_timeout
+    advance_clock 6s
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/client-key-update-flight-timeout-cancelled-on-ack" {
+  syntax 1.1
+  rfc 9147 section 8
+  chain: [default]
+  uut client {
+    versions: [dtls13]
+    initial_timeout_ms: 400
+    dtls_flight_timeout_ms: 5000
+  }
+  flow handshake {
+    # plzn requests a KeyUpdate; the UUT reciprocates with its own KeyUpdate
+    # before its next application-data record (RFC 9147 8.). That
+    # reciprocation is an exchange of its own that must be acknowledged, so it
+    # re-arms the retransmission and flight timers.
+    send KeyUpdate { request_update: update_requested }
+    send AppData
+    suppress_ack
+    recv KeyUpdate { request_update: update_not_requested }
+    recv AppData
+    expect next_timeout 100ms
+    advance_clock 100ms
+    expect_ack
+    expect next_timeout 300ms
+    send_ack all
+    expect no_timeout
+    advance_clock 6s
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

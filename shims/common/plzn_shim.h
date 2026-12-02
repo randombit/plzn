@@ -301,6 +301,7 @@ struct ShimConfig {
       // HelloVerifyRequests a client answers.
       std::optional<uint32_t> dtls_max_retransmissions;
       std::optional<uint32_t> dtls_max_timeout_ms;
+      std::optional<uint32_t> dtls_flight_timeout_ms;
       std::optional<bool> dtls_require_cookie;
       std::optional<bool> dtls_epoch0_restart;
       std::optional<uint32_t> dtls_max_hello_verify_requests;

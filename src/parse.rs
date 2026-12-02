@@ -1377,6 +1377,7 @@ impl<'a> Parser<'a> {
             initial_timeout_ms: None,
             dtls_max_retransmissions: None,
             dtls_max_timeout_ms: None,
+            dtls_flight_timeout_ms: None,
             dtls_require_cookie: None,
             dtls_epoch0_restart: None,
             dtls_max_hello_verify_requests: None,
@@ -1516,6 +1517,10 @@ impl<'a> Parser<'a> {
                 "dtls_max_timeout_ms" => {
                     block.dtls_max_timeout_ms = Some(self.parse_uut_u32("dtls_max_timeout_ms")?)
                 }
+                "dtls_flight_timeout_ms" => {
+                    block.dtls_flight_timeout_ms =
+                        Some(self.parse_uut_u32("dtls_flight_timeout_ms")?)
+                }
                 "dtls_require_cookie" => block.dtls_require_cookie = Some(self.parse_bool()?),
                 "dtls_epoch0_restart" => block.dtls_epoch0_restart = Some(self.parse_bool()?),
                 "dtls_max_hello_verify_requests" => {
@@ -1563,7 +1568,7 @@ impl<'a> Parser<'a> {
                              srtp_profiles, expect_srtp_profile, server_preference, renegotiation, \
                              session_tickets, max_early_data, max_cert_list, record_size_limit, max_handshake_message_size, records_per_traffic_key, key_update, extended_master_secret, encrypt_then_mac, \
                              middlebox_compat, compress_certificate, raw_public_key, server_certificate_types, client_certificate_types, mtu, initial_timeout_ms, dtls_max_retransmissions, \
-                             dtls_max_timeout_ms, dtls_require_cookie, dtls_epoch0_restart, \
+                             dtls_max_timeout_ms, dtls_flight_timeout_ms, dtls_require_cookie, dtls_epoch0_restart, \
                              dtls_max_hello_verify_requests, \
                              min_key_update_interval_ms, \
                              psk_secret, psk_identity, client_cert, renegotiate_after_handshake, \
