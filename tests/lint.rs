@@ -400,13 +400,13 @@ fn syntax_declaration_is_required_first_and_once() {
     for head in ["", "  rfc 8446 section 4.1.2\n  syntax 1.0"] {
         let rendered = lint_err(&with_head(head));
         assert!(
-            rendered.contains("expected `syntax 1.1` as the first statement of the test"),
+            rendered.contains("expected `syntax 1.2` as the first statement of the test"),
             "{head:?}: {rendered}"
         );
     }
     let empty = lint_err("plzn tls \"syntax/empty\" {}\n");
     assert!(
-        empty.contains("expected `syntax 1.1`") && empty.contains("found `}`"),
+        empty.contains("expected `syntax 1.2`") && empty.contains("found `}`"),
         "{empty}"
     );
     let duplicate = lint_err(&with_head("  syntax 1.0\n  syntax 1.0"));
@@ -423,16 +423,16 @@ fn unsupported_syntax_versions_are_rejected_before_the_body_is_read() {
     // body still has to tokenize: the whole file is lexed before any parsing.)
     for (version, expected) in [
         (
-            "1.2",
-            "test requires syntax 1.2, which is newer than the syntax 1.1 this plzn implements",
+            "1.3",
+            "test requires syntax 1.3, which is newer than the syntax 1.2 this plzn implements",
         ),
         (
             "2.0",
-            "syntax 2.0 is not supported; this plzn implements syntax 1.1",
+            "syntax 2.0 is not supported; this plzn implements syntax 1.2",
         ),
         (
             "0.1",
-            "syntax 0.1 is not supported; this plzn implements syntax 1.1",
+            "syntax 0.1 is not supported; this plzn implements syntax 1.2",
         ),
     ] {
         let source = format!(
@@ -2736,6 +2736,140 @@ plzn tls "dtls/rotate-client" {
         rendered.contains("rotates the shim SERVER's cookie secret"),
         "expected the uut-server diagnostic, got:\n{}",
         rendered
+    );
+}
+
+/// A DTLS 1.2 test whose `uut` block, flow and syntax revision are given.
+fn dtls12_case(subject: &str, uut: &str, flow: &str) -> String {
+    format!(
+        "plzn tls \"dtls/restart-probes\" {{\n  syntax 1.2\n  chain: [ecdsa_p256]\n  \
+         uut {subject} {{\n    versions: [dtls12]\n{uut}  }}\n  \
+         peer {{ capabilities: [ecdhe_ecdsa, aes128_gcm_sha256] }}\n  \
+         flow handshake after recv Finished {{\n{flow}    send AppData\n    recv AppData\n  }}\n  \
+         expect ok\n}}\n"
+    )
+}
+
+#[test]
+fn peer_restart_controls_parse() {
+    lint_ok(&dtls12_case(
+        "server",
+        "    dtls_epoch0_restart: true\n    dtls_cookie_lifetime_s: 0\n    dtls_restart_handover: false\n",
+        "    restart\n    send ClientHello\n    recv HelloVerifyRequest { record_seq: 0, message_seq: 0 }\n    \
+         expect peer_restarts 0\n    send ClientHello\n    expect peer_restarts 1\n    \
+         recv ServerHello { record_seq: 1, message_seq: 1 }\n    recv ServerHelloDone\n    \
+         send ClientKeyExchange\n    send ChangeCipherSpec\n    send Finished\n    \
+         recv ChangeCipherSpec\n    recv Finished\n",
+    ));
+}
+
+#[test]
+fn expect_peer_restarts_is_a_dtls12_server_step() {
+    let client = lint_err(&dtls12_case("client", "", "    expect peer_restarts 0\n"));
+    assert!(
+        client.contains("`expect peer_restarts` asks the shim SERVER"),
+        "expected the uut-server diagnostic, got:\n{client}"
+    );
+
+    let tls = lint_err(
+        r#"
+plzn tls "tls/peer-restarts" {
+  syntax 1.2
+  chain: [rsa_2048]
+  uut server {
+    versions: [tls12],
+  }
+  peer { capabilities: [ecdhe_rsa] }
+  flow handshake {
+    expect peer_restarts 0
+  }
+  expect ok
+}
+"#,
+    );
+    assert!(
+        tls.contains("`expect peer_restarts` is a DTLS 1.2 step"),
+        "expected the DTLS-only diagnostic, got:\n{tls}"
+    );
+
+    for (count, expected) in [
+        ("", "expected integer"),
+        ("-1", "takes a count of 0..=4294967295"),
+        ("4294967296", "takes a count of 0..=4294967295"),
+    ] {
+        let rendered = lint_err(&dtls12_case(
+            "server",
+            "",
+            &format!("    expect peer_restarts {count}\n"),
+        ));
+        assert!(rendered.contains(expected), "{count:?}: {rendered}");
+    }
+
+    let unknown = lint_err(&dtls12_case("server", "", "    expect peer_naps 0\n"));
+    assert!(
+        unknown.contains("`next_timeout`, `no_timeout`, `peer_restarts` or `silence`"),
+        "{unknown}"
+    );
+}
+
+#[test]
+fn expect_silence_is_a_dtls12_server_step() {
+    lint_ok(&dtls12_case("server", "", "    expect silence\n"));
+
+    let client = lint_err(&dtls12_case("client", "", "    expect silence\n"));
+    assert!(
+        client.contains("`expect silence` is implemented by plzn's DTLS 1.2 client"),
+        "{client}"
+    );
+
+    let trailing = lint_err(&dtls12_case("server", "", "    expect silence 200 ms\n"));
+    assert!(trailing.contains("parse error"), "{trailing}");
+}
+
+#[test]
+fn sequence_matchers_need_the_dtls12_client() {
+    // plzn's DTLS server does not keep track of how a ClientHello arrived,
+    // and a TLS record has no sequence number on the wire.
+    let server = lint_err(
+        r#"
+plzn tls "dtls/sequence-matcher-client" {
+  syntax 1.2
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [dtls12],
+  }
+  peer { capabilities: [ecdhe_ecdsa, aes128_gcm_sha256] }
+  flow handshake {
+    recv ClientHello { message_seq: 0 }
+  }
+  expect ok
+}
+"#,
+    );
+    assert!(
+        server.contains("`message_seq` is not a known field of `ClientHello`"),
+        "{server}"
+    );
+
+    let tls = lint_err(
+        r#"
+plzn tls "tls/sequence-matcher" {
+  syntax 1.2
+  chain: [rsa_2048]
+  uut server {
+    versions: [tls12],
+  }
+  peer { capabilities: [ecdhe_rsa] }
+  flow handshake {
+    recv ServerHello { record_seq: 0 }
+  }
+  expect ok
+}
+"#,
+    );
+    assert!(
+        tls.contains("the `record_seq` matcher needs a DTLS 1.2 test with `uut server`"),
+        "{tls}"
     );
 }
 

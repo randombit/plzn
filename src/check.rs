@@ -482,6 +482,8 @@ fn check_step(s: &Step, matrix_vars: &[&str], errs: &mut Vec<CheckError>) {
         | Step::AdvanceClock { .. }
         | Step::ExpectNextTimeout { .. }
         | Step::ExpectNoTimeout { .. }
+        | Step::ExpectPeerRestarts { .. }
+        | Step::ExpectSilence { .. }
         | Step::SetTimeout { .. }
         | Step::ExpectRetransmit { .. }
         | Step::RotateCookieSecret { .. }

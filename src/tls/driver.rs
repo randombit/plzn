@@ -189,6 +189,20 @@ pub trait TlsEndpoint {
             "timeout assertions are only implemented for the DTLS driver",
         ))
     }
+    /// Assert how many times the shim server has reported that its peer
+    /// started over (the 'R' frame). Only the DTLS 1.2 client implements it.
+    fn expect_peer_restarts(&mut self, _count: u32) -> Result<(), TlsError> {
+        Err(TlsError::Internal(
+            "expect peer_restarts is only implemented for the DTLS 1.2 client",
+        ))
+    }
+    /// Assert that the UUT has sent nothing left unread and answers nothing
+    /// sent so far. Only the DTLS 1.2 client implements it.
+    fn expect_silence(&mut self) -> Result<(), TlsError> {
+        Err(TlsError::Internal(
+            "expect silence is only implemented for the DTLS 1.2 client",
+        ))
+    }
     /// Rescale the UUT's live DTLS timeout schedule.
     fn set_timeout(&mut self, _millis: u32) -> Result<(), TlsError> {
         Err(TlsError::Internal(

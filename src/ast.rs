@@ -183,6 +183,11 @@ pub struct UutBlock {
     pub dtls_require_cookie: Option<bool>,
     pub dtls_epoch0_restart: Option<bool>,
     pub dtls_max_hello_verify_requests: Option<u32>,
+    /// How long a DTLS cookie stays good, in seconds (0 = it does not expire).
+    pub dtls_cookie_lifetime_s: Option<u32>,
+    /// Whether the application gives the server it puts in a restarted
+    /// association's place the ClientHello record the old server handed over.
+    pub dtls_restart_handover: Option<bool>,
     /// D: the numeric literals written in the `curves` / `signing_prefs` /
     /// `verify_prefs` lists (their values are resolved at parse time; the
     /// named-constant lint still needs to see them).
@@ -511,6 +516,18 @@ pub enum Step {
         span: Span,
     },
     ExpectNoTimeout {
+        span: Span,
+    },
+    /// `expect peer_restarts N` — assert how many times the UUT has reported
+    /// that its peer started over (RFC 6347 4.2.8). DTLS 1.2, `uut server` only.
+    ExpectPeerRestarts {
+        count: u32,
+        span: Span,
+    },
+    /// `expect silence` — assert that the UUT has sent nothing that a receive
+    /// step did not read, and has no answer to what plzn sent so far. DTLS
+    /// 1.2, `uut server` only.
+    ExpectSilence {
         span: Span,
     },
     /// `set_timeout 250ms` — rescale the UUT's live DTLS timer. DTLS only;

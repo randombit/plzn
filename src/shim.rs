@@ -310,6 +310,10 @@ pub struct Requires {
     /// Stateful TLS 1.2 session-ID resumption, distinct from session tickets.
     #[serde(skip_serializing_if = "is_false")]
     pub session_id_resumption: bool,
+    /// The flow asks how often the UUT reported that its DTLS peer started
+    /// over (`expect peer_restarts`), so its library must report that.
+    #[serde(skip_serializing_if = "is_false")]
+    pub peer_restarts: bool,
     // T3: the key types of the certificates plzn's SERVER may present (from
     // `chain:`), so
     // a shim CLIENT whose library cannot verify that key (rustls's ring
@@ -328,6 +332,7 @@ impl Requires {
             && !self.virtual_clock
             && !self.dynamic_timeout
             && !self.session_id_resumption
+            && !self.peer_restarts
             && self.server_key.is_empty()
     }
 }
@@ -537,6 +542,13 @@ pub struct DtlsField {
     /// Botan `dtls_maximum_hello_verify_requests`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_hello_verify_requests: Option<u32>,
+    /// Botan `dtls_cookie_lifetime`, in seconds (0 = cookies do not expire).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookie_lifetime_s: Option<u32>,
+    /// Whether the shim hands the server it puts in a restarted association's
+    /// place the ClientHello record the old server reported (None = it does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_handover: Option<bool>,
 }
 
 impl MockField {
@@ -902,6 +914,8 @@ impl ShimConfig {
                 || u.dtls_require_cookie.is_some()
                 || u.dtls_epoch0_restart.is_some()
                 || u.dtls_max_hello_verify_requests.is_some()
+                || u.dtls_cookie_lifetime_s.is_some()
+                || u.dtls_restart_handover.is_some()
             {
                 cfg.dtls = Some(DtlsField {
                     mtu: u.mtu.unwrap_or(1500),
@@ -912,6 +926,8 @@ impl ShimConfig {
                     require_cookie: u.dtls_require_cookie,
                     epoch0_restart: u.dtls_epoch0_restart,
                     max_hello_verify_requests: u.dtls_max_hello_verify_requests,
+                    cookie_lifetime_s: u.dtls_cookie_lifetime_s,
+                    restart_handover: u.dtls_restart_handover,
                 });
             }
         }
@@ -1149,6 +1165,7 @@ fn program_requirements(program: &crate::ir::Program) -> Requires {
                 crate::ir::Step::AdvanceClock { .. }
                     | crate::ir::Step::ExpectNextTimeout { .. }
                     | crate::ir::Step::ExpectNoTimeout { .. }
+                    | crate::ir::Step::ExpectSilence { .. }
                     | crate::ir::Step::SetTimeout { .. }
             )
         }),
@@ -1157,6 +1174,10 @@ fn program_requirements(program: &crate::ir::Program) -> Requires {
             .iter()
             .any(|s| matches!(s, crate::ir::Step::SetTimeout { .. })),
         session_id_resumption: program.resume_by_session_id,
+        peer_restarts: program
+            .steps
+            .iter()
+            .any(|s| matches!(s, crate::ir::Step::ExpectPeerRestarts { .. })),
         // A: filled from the program's resolved `chain:` list when the shim is
         // the client (see `for_program`).
         server_key: Vec::new(),

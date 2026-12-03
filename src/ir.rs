@@ -345,6 +345,11 @@ pub struct UutConfig {
     pub dtls_require_cookie: Option<bool>,
     pub dtls_epoch0_restart: Option<bool>,
     pub dtls_max_hello_verify_requests: Option<u32>,
+    /// Botan `dtls_cookie_lifetime`, in seconds (0 = cookies do not expire).
+    pub dtls_cookie_lifetime_s: Option<u32>,
+    /// Whether the shim gives the server it puts in a restarted association's
+    /// place the ClientHello record `tls_dtls_peer_restarted` handed over.
+    pub dtls_restart_handover: Option<bool>,
     /// Botan `minimum_key_update_interval_ms` (0 = no rate limit).
     pub min_key_update_interval_ms: Option<u32>,
     /// The shim's own PSK when it must differ from the `psk { }` block
@@ -2431,6 +2436,18 @@ pub enum Step {
     ExpectNoTimeout {
         span: Span,
     },
+    /// Assert how many times the UUT has reported that its peer started over
+    /// (the 'R' frame; RFC 6347 4.2.8).
+    ExpectPeerRestarts {
+        count: u32,
+        span: Span,
+    },
+    /// Assert that the UUT has sent nothing left unread and answers nothing
+    /// sent so far. Uses a zero-length 'T' frame as a barrier: the shim works
+    /// through its input in order, so whatever it had to say comes first.
+    ExpectSilence {
+        span: Span,
+    },
     /// Rescale the UUT's live DTLS timeout schedule.
     SetTimeout {
         millis: u32,
@@ -3252,6 +3269,8 @@ impl Step {
             | Step::AdvanceClock { span, .. }
             | Step::ExpectNextTimeout { span, .. }
             | Step::ExpectNoTimeout { span }
+            | Step::ExpectPeerRestarts { span, .. }
+            | Step::ExpectSilence { span }
             | Step::SetTimeout { span, .. }
             | Step::ExpectRetransmit { span }
             | Step::RotateCookieSecret { span }
@@ -3318,6 +3337,8 @@ impl Step {
                 format!("expect next_timeout {}ns", nanos)
             }
             Step::ExpectNoTimeout { .. } => "expect no_timeout".into(),
+            Step::ExpectPeerRestarts { count, .. } => format!("expect peer_restarts {}", count),
+            Step::ExpectSilence { .. } => "expect silence".into(),
             Step::SetTimeout { millis, .. } => format!("set_timeout {}ms", millis),
             Step::ExpectRetransmit { .. } => "expect_retransmit".into(),
             Step::RotateCookieSecret { .. } => "rotate_cookie_secret".into(),

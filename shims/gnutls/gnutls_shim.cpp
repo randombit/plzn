@@ -1182,7 +1182,9 @@ void preflight(const ShimConfig& cfg) {
    }
    if(cfg.dtls_max_retransmissions.has_value() || cfg.dtls_max_timeout_ms.has_value() ||
       cfg.dtls_flight_timeout_ms.has_value() || cfg.dtls_require_cookie.has_value() ||
-      cfg.dtls_epoch0_restart.has_value() || cfg.dtls_max_hello_verify_requests.has_value()) {
+      cfg.dtls_epoch0_restart.has_value() || cfg.dtls_max_hello_verify_requests.has_value() ||
+      cfg.dtls_cookie_lifetime_s.has_value() || cfg.dtls_restart_handover.has_value() ||
+      cfg.requires_peer_restarts) {
       plzn::report_unsupported("dtls", "the requested DTLS policy is not wired in the GnuTLS shim yet");
    }
    if(cfg.compress_certificate || !cfg.srtp_profiles.empty()) {

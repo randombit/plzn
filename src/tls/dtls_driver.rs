@@ -191,12 +191,16 @@ pub struct DtlsClient {
     hello_template: Option<(DtlsClientHello, Vec<Extension>)>,
     // Cookie from a received HelloVerifyRequest; drives the second ClientHello.
     hvr_cookie: Option<Vec<u8>>,
-    // A ServerHello received while the HVR recv step was tolerating its absence.
-    stashed_server_hello: Option<HandshakeMessage>,
+    // A ServerHello received while the HVR recv step was tolerating its absence,
+    // with the sequence number of its record.
+    stashed_server_hello: Option<(HandshakeMessage, u64)>,
 
-    // Inbound reassembly.
+    // Inbound reassembly. Each message waits with the sequence number of the
+    // record that completed it (`record_seq` matchers).
     reassembler: Reassembler,
-    pending_handshakes: std::collections::VecDeque<HandshakeMessage>,
+    pending_handshakes: std::collections::VecDeque<(HandshakeMessage, u64)>,
+    // The record sequence number of the message `recv_message` last returned.
+    last_message_record_seq: u64,
     pending_records: Vec<(u8, u16, u64, Vec<u8>)>, // (content_type, epoch, seq, body)
     received_record_seqs: Vec<u64>,
     received_datagram_sizes: Vec<usize>,
@@ -321,6 +325,7 @@ impl DtlsClient {
             stashed_server_hello: None,
             reassembler: Reassembler::new(),
             pending_handshakes: std::collections::VecDeque::new(),
+            last_message_record_seq: 0,
             pending_records: Vec::new(),
             received_record_seqs: Vec::new(),
             received_app_data_records: 0,
@@ -1564,8 +1569,9 @@ impl DtlsClient {
     fn recv_message(&mut self, want: &[u8]) -> Result<HandshakeMessage, TlsError> {
         self.flush()?;
         loop {
-            if let Some(message) = self.pending_handshakes.pop_front() {
+            if let Some((message, record_seq)) = self.pending_handshakes.pop_front() {
                 if want.contains(&message.msg_type) {
+                    self.last_message_record_seq = record_seq;
                     return Ok(message);
                 }
                 return Err(TlsError::Dtls(format!(
@@ -1613,13 +1619,66 @@ impl DtlsClient {
             self.pending_handshakes.extend(
                 self.reassembler
                     .accept_record_in_epoch(&body, epoch == if self.renegotiating { 2 } else { 1 })
-                    .map_err(|reason| TlsError::Rejected { alert: 50, reason })?,
+                    .map_err(|reason| TlsError::Rejected { alert: 50, reason })?
+                    .into_iter()
+                    .map(|message| (message, seq)),
             );
         }
     }
 
-    fn check_hvr_matchers(&self, legacy_version: u16, cookie: &[u8]) -> Result<(), TlsError> {
+    /// The `message_seq` and `record_seq` matchers, which are about how a
+    /// message arrived and not about what it says. Returns false for any
+    /// other field.
+    fn match_sequence_field(
+        message: &'static str,
+        f: &crate::ir::FieldOverride,
+        message_seq: u16,
+        record_seq: u64,
+    ) -> Result<bool, TlsError> {
+        let (want, observed) = match (f.field.as_str(), &f.value) {
+            ("message_seq", FieldValue::U16(want)) => (u64::from(*want), u64::from(message_seq)),
+            ("record_seq", FieldValue::U32(want)) => (u64::from(*want), record_seq),
+            _ => return Ok(false),
+        };
+        if want != observed {
+            return Err(TlsError::MatcherFailed {
+                message,
+                field: f.field.clone(),
+                expected: want.to_string(),
+                observed: observed.to_string(),
+            });
+        }
+        Ok(true)
+    }
+
+    /// A `recv HelloVerifyRequest { ... }` that says what the message is to
+    /// look like does not pass on a server that sent none.
+    fn require_hvr_if_matched(&self) -> Result<(), TlsError> {
+        if self
+            .matchers_for(MessageKind::HelloVerifyRequest)
+            .is_empty()
+        {
+            return Ok(());
+        }
+        Err(TlsError::MatcherFailed {
+            message: "HelloVerifyRequest",
+            field: "message".into(),
+            expected: "a HelloVerifyRequest".into(),
+            observed: "a ServerHello".into(),
+        })
+    }
+
+    fn check_hvr_matchers(
+        &self,
+        legacy_version: u16,
+        cookie: &[u8],
+        message_seq: u16,
+        record_seq: u64,
+    ) -> Result<(), TlsError> {
         for m in self.matchers_for(MessageKind::HelloVerifyRequest) {
+            if Self::match_sequence_field("HelloVerifyRequest", &m, message_seq, record_seq)? {
+                continue;
+            }
             match (m.field.as_str(), &m.value) {
                 ("legacy_version", FieldValue::U16(want)) => {
                     if legacy_version != *want {
@@ -1678,10 +1737,11 @@ impl DtlsClient {
         // Tolerant: the server may skip the cookie exchange and send ServerHello
         // directly (OpenSSL). In that case stash it for the ServerHello step.
         let msg = self.recv_message(&[HS_HELLO_VERIFY_REQUEST, HS_SERVER_HELLO])?;
+        let record_seq = self.last_message_record_seq;
         if msg.msg_type == HS_HELLO_VERIFY_REQUEST {
             let hvr = parse_hello_verify_request(&msg.body)
                 .map_err(|e| TlsError::Dtls(format!("bad HelloVerifyRequest: {:?}", e)))?;
-            self.check_hvr_matchers(hvr.server_version, &hvr.cookie)?;
+            self.check_hvr_matchers(hvr.server_version, &hvr.cookie, msg.message_seq, record_seq)?;
             self.hvr_cookie = Some(hvr.cookie);
             self.pending_ch = None; // CH1 is excluded from the transcript
             // The server's next message_seq restarts at 1 (HVR was 0).
@@ -1689,7 +1749,8 @@ impl DtlsClient {
             self.pending_handshakes.clear();
             self.pending_records.clear();
         } else {
-            self.stashed_server_hello = Some(msg);
+            self.require_hvr_if_matched()?;
+            self.stashed_server_hello = Some((msg, record_seq));
         }
         Ok(())
     }
@@ -1725,7 +1786,12 @@ impl DtlsClient {
                         let hvr = parse_hello_verify_request(&msg_body).map_err(|e| {
                             TlsError::Dtls(format!("bad HelloVerifyRequest: {:?}", e))
                         })?;
-                        self.check_hvr_matchers(hvr.server_version, &hvr.cookie)?;
+                        self.check_hvr_matchers(
+                            hvr.server_version,
+                            &hvr.cookie,
+                            hdr.message_seq,
+                            seq,
+                        )?;
                         self.hvr_cookie = Some(hvr.cookie);
                         self.pending_ch = None;
                         // The ServerHello (once the retried cookie is accepted)
@@ -1739,13 +1805,17 @@ impl DtlsClient {
                         // The server accepted the retried cookie without another
                         // challenge: hand the ServerHello to its step and pin the
                         // reassembler so its own add_to_transcript lands in order.
+                        self.require_hvr_if_matched()?;
                         self.reassembler = Reassembler::with_next_seq(hdr.message_seq);
                         self.pending_handshakes.clear();
-                        self.stashed_server_hello = Some(HandshakeMessage {
-                            msg_type: HS_SERVER_HELLO,
-                            message_seq: hdr.message_seq,
-                            body: msg_body,
-                        });
+                        self.stashed_server_hello = Some((
+                            HandshakeMessage {
+                                msg_type: HS_SERVER_HELLO,
+                                message_seq: hdr.message_seq,
+                                body: msg_body,
+                            },
+                            seq,
+                        ));
                         return Ok(());
                     }
                     other => {
@@ -1761,9 +1831,12 @@ impl DtlsClient {
     }
 
     fn recv_server_hello(&mut self) -> Result<(), TlsError> {
-        let msg = match self.stashed_server_hello.take() {
-            Some(m) => m,
-            None => self.recv_message(&[HS_SERVER_HELLO])?,
+        let (msg, record_seq) = match self.stashed_server_hello.take() {
+            Some(stashed) => stashed,
+            None => {
+                let msg = self.recv_message(&[HS_SERVER_HELLO])?;
+                (msg, self.last_message_record_seq)
+            }
         };
         // Commit CH1 to the transcript if the server skipped the cookie exchange.
         if let Some(ch1) = self.pending_ch.take() {
@@ -1789,6 +1862,14 @@ impl DtlsClient {
                             let value =
                                 crate::tls::driver::capture_server_hello_field(&decoded, &f.field)?;
                             self.captures.push((name.clone(), value));
+                            continue;
+                        }
+                        if Self::match_sequence_field(
+                            "ServerHello",
+                            f,
+                            msg.message_seq,
+                            record_seq,
+                        )? {
                             continue;
                         }
                         crate::tls::driver::match_server_hello_field(&decoded, f)?;
@@ -2884,6 +2965,53 @@ impl TlsEndpoint for DtlsClient {
         self.framer
             .set_timeout(millis)
             .map_err(|e| TlsError::Dtls(format!("set timeout: {}", e)))
+    }
+
+    fn expect_peer_restarts(&mut self, count: u32) -> Result<(), TlsError> {
+        // What was sent so far is what the count is asked about. The shim
+        // works through its input in order, so it answers after the buffered
+        // flight has had its effect.
+        self.flush()?;
+        self.framer
+            .expect_peer_restarts(count)
+            .map_err(|e| TlsError::Dtls(format!("expect peer_restarts {}: {}", count, e)))
+    }
+
+    fn expect_silence(&mut self) -> Result<(), TlsError> {
+        self.flush()?;
+        // A clock advance of no time at all changes nothing in the UUT and is
+        // acknowledged like any other. The shim works through its input in
+        // order, so every datagram it sent on account of what came before is
+        // in hand by the time the acknowledgement is.
+        self.framer.advance_clock(0).map_err(|e| {
+            if is_timeout_error(&e) {
+                TlsError::Timeout
+            } else {
+                TlsError::Dtls(format!("expect silence: {}", e))
+            }
+        })?;
+        // What an earlier read left behind counts as well. Looking through it
+        // for an alert uses it up.
+        let mut unread = self.pending_handshakes.len() + self.pending_records.len();
+        if let Some(err) = self.scan_pending_for_alert() {
+            return Err(err);
+        }
+        while self.framer.has_pending_datagram() {
+            let Ok(Some(dg)) = self.recv_datagram_traced() else {
+                break;
+            };
+            if let Some((level, description)) = self.alert_in_datagram(&dg) {
+                return Err(TlsError::Alert { level, description });
+            }
+            unread += 1;
+        }
+        if unread != 0 {
+            return Err(TlsError::Dtls(format!(
+                "expected silence, but the peer sent something no step has read ({} unread)",
+                unread
+            )));
+        }
+        Ok(())
     }
 
     fn expect_retransmit(&mut self) -> Result<(), TlsError> {

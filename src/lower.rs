@@ -2005,6 +2005,24 @@ fn lower_with_binding(
                         Vec::new()
                     }
                 };
+                // `message_seq` and `record_seq` say how a message arrived. Only
+                // the DTLS 1.2 client keeps track of that.
+                let tracks_sequences = protocol == ir::Protocol::Dtls
+                    && version == TlsVersion::Tls12
+                    && subject == Subject::Server;
+                let sequence_matcher = fields
+                    .iter()
+                    .find(|f| matches!(f.field.as_str(), "message_seq" | "record_seq"));
+                if let (false, Some(f)) = (tracks_sequences, sequence_matcher) {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: format!(
+                            "the `{}` matcher needs a DTLS 1.2 test with `uut server`",
+                            f.field
+                        ),
+                    });
+                    continue;
+                }
                 // T2: `ext NAME == value` body matchers, applied by the hello
                 // receivers (ServerHello / HelloRetryRequest / EncryptedExtensions
                 // when plzn is the client, ClientHello when it is the server).
@@ -2151,6 +2169,43 @@ fn lower_with_binding(
                     continue;
                 }
                 steps.push(Step::ExpectNoTimeout { span: *span });
+            }
+            ast::Step::ExpectPeerRestarts { count, span } => {
+                if protocol != ir::Protocol::Dtls || version != TlsVersion::Tls12 {
+                    errors.push(LowerError {
+                        span: *span,
+                        message:
+                            "`expect peer_restarts` is a DTLS 1.2 step; the test needs `versions: [dtls12]`"
+                                .into(),
+                    });
+                    continue;
+                }
+                if subject != Subject::Server {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "`expect peer_restarts` asks the shim SERVER how often its peer started over; it needs `uut server`".into(),
+                    });
+                    continue;
+                }
+                steps.push(Step::ExpectPeerRestarts {
+                    count: *count,
+                    span: *span,
+                });
+            }
+            ast::Step::ExpectSilence { span } => {
+                if protocol != ir::Protocol::Dtls
+                    || version != TlsVersion::Tls12
+                    || subject != Subject::Server
+                {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "`expect silence` is implemented by plzn's DTLS 1.2 client; \
+                                  the test needs `versions: [dtls12]` and `uut server`"
+                            .into(),
+                    });
+                    continue;
+                }
+                steps.push(Step::ExpectSilence { span: *span });
             }
             ast::Step::SetTimeout { millis, span } => {
                 if protocol != ir::Protocol::Dtls {
@@ -3298,6 +3353,8 @@ fn lower_with_binding(
             dtls_require_cookie: u.dtls_require_cookie,
             dtls_epoch0_restart: u.dtls_epoch0_restart,
             dtls_max_hello_verify_requests: u.dtls_max_hello_verify_requests,
+            dtls_cookie_lifetime_s: u.dtls_cookie_lifetime_s,
+            dtls_restart_handover: u.dtls_restart_handover,
             min_key_update_interval_ms: u.min_key_update_interval_ms,
             psk_secret: u.psk_secret.clone(),
             psk_identity: u.psk_identity.clone(),

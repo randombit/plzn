@@ -95,6 +95,7 @@ type requiresConfig struct {
 	AnyGroup            []uint16 `json:"any_group"`
 	VirtualClock        bool     `json:"virtual_clock"`
 	DynamicTimeout      bool     `json:"dynamic_timeout"`
+	PeerRestarts        bool     `json:"peer_restarts"`
 	SessionIDResumption bool     `json:"session_id_resumption"`
 	ServerKey           []string `json:"server_key"`
 }
@@ -380,7 +381,7 @@ func preflight(cfg *config) error {
 		cfg.CompressCert || len(cfg.SRTPProfiles) != 0 || cfg.ExpectSRTPProfile != nil {
 		return unsupported("extension", "raw public keys, certificate compression, and DTLS-SRTP are not exposed by Go")
 	}
-	if cfg.Requires.VirtualClock || cfg.Requires.DynamicTimeout || len(cfg.DTLS) != 0 {
+	if cfg.Requires.VirtualClock || cfg.Requires.DynamicTimeout || cfg.Requires.PeerRestarts || len(cfg.DTLS) != 0 {
 		return unsupported("dtls", "Go crypto/tls does not implement DTLS")
 	}
 	if cfg.Expect.HRR != nil {

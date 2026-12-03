@@ -281,6 +281,10 @@ ShimConfig ShimConfig::from_json(const JsonValue& root) {
       if(d->find("max_hello_verify_requests") != nullptr) {
          c.dtls_max_hello_verify_requests = static_cast<uint32_t>(d->int_or("max_hello_verify_requests", 0));
       }
+      if(d->find("cookie_lifetime_s") != nullptr) {
+         c.dtls_cookie_lifetime_s = static_cast<uint32_t>(d->int_or("cookie_lifetime_s", 0));
+      }
+      c.dtls_restart_handover = opt_bool(*d, "restart_handover");
    }
 
    c.renegotiate_freely = root.bool_or("renegotiate_freely", false);
@@ -288,6 +292,7 @@ ShimConfig ShimConfig::from_json(const JsonValue& root) {
    if(const JsonValue* r = root.find("requires")) {
       c.requires_virtual_clock = opt_bool(*r, "virtual_clock").value_or(false);
       c.requires_dynamic_timeout = opt_bool(*r, "dynamic_timeout").value_or(false);
+      c.requires_peer_restarts = opt_bool(*r, "peer_restarts").value_or(false);
       // T3 / chains: a string or an array of key-type names.
       if(const JsonValue* sk = r->find("server_key")) {
          if(sk->is_array()) {

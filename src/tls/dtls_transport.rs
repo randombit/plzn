@@ -8,6 +8,7 @@
 //   'E' + u64be nanos / 'e'       -- assert next timeout (MAX means none) / ack
 //   'U' + u32be millis / 'u'      -- rescale the live timeout / ack
 //   'M' + u32be bytes / 'm'       -- change the live path MTU / ack
+//   'R' + u32be count / 'r'       -- assert the count of peer restarts / ack
 //   'C' + u8 command              -- a runtime control command (see `control`)
 //   'X'                            -- the UUT's retransmission budget expired
 //
@@ -97,6 +98,18 @@ impl DtlsFramer {
         self.wait_for_ack(b'u', "timeout update")
     }
 
+    /// Assert how many times the UUT has reported that its peer started over
+    /// (RFC 6347 4.2.8) since the connection began ('R' frame). The shim
+    /// answers once it has dealt with every datagram sent before this.
+    pub fn expect_peer_restarts(&mut self, count: u32) -> io::Result<()> {
+        let mut frame = [0u8; 5];
+        frame[0] = b'R';
+        frame[1..5].copy_from_slice(&count.to_be_bytes());
+        self.inner.write_all(&frame)?;
+        self.inner.flush()?;
+        self.wait_for_ack(b'r', "peer restart assertion")
+    }
+
     /// Change the live DTLS association's path MTU (`M` frame).
     pub fn set_mtu(&mut self, mtu: u32) -> io::Result<()> {
         let mut frame = [0u8; 5];
@@ -132,6 +145,12 @@ impl DtlsFramer {
         }
     }
 
+    /// Whether a datagram that arrived while a command was being acknowledged
+    /// is waiting for `recv_datagram`.
+    pub fn has_pending_datagram(&self) -> bool {
+        !self.pending_datagrams.is_empty()
+    }
+
     fn wait_for_ack(&mut self, expected: u8, operation: &str) -> io::Result<()> {
         loop {
             match self.read_frame()? {
@@ -162,7 +181,7 @@ impl DtlsFramer {
         if !self.read_exact_or_eof(&mut opcode)? {
             return Ok(None);
         }
-        if matches!(opcode[0], b't' | b'e' | b'u' | b'm') {
+        if matches!(opcode[0], b't' | b'e' | b'u' | b'm' | b'r') {
             return Ok(Some(Frame::Ack(opcode[0])));
         }
         if opcode[0] == b'X' {
@@ -399,6 +418,18 @@ mod tests {
         let w = mock.written();
         assert_eq!(&w[..9], &[b'E', 0, 0, 0, 0, 0, 0, 0, 42]);
         assert_eq!(&w[9..], &[b'U', 0, 0, 0, 250]);
+    }
+
+    #[test]
+    fn peer_restart_assertion_frames_with_r_and_be_count() {
+        let mock = MockTransport::new("dtls");
+        // A datagram the shim sent while the assertion was on its way is kept
+        // for the next receive.
+        mock.push_incoming(&[b'P', 0, 0, 0, 1, 0xAA, b'r']);
+        let mut framer = DtlsFramer::new(Box::new(mock.clone()));
+        framer.expect_peer_restarts(0x0102_0304).unwrap();
+        assert_eq!(mock.written(), vec![b'R', 1, 2, 3, 4]);
+        assert_eq!(framer.recv_datagram().unwrap(), Some(vec![0xAA]));
     }
 
     #[test]
