@@ -293,7 +293,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
                 i += 1;
                 if i >= args.len() {
                     eprintln!(
-                        "plzn run: --cert requires an argument (rsa, ecdsa, ecdsa-p384, ecdsa-p521, ed25519, rsa-pss)"
+                        "plzn run: --cert requires an argument (rsa, ecdsa, ecdsa-p384, ecdsa-p521, ed25519, rsa-pss, mldsa44, mldsa65, mldsa87)"
                     );
                     return ExitCode::from(2);
                 }
@@ -320,7 +320,7 @@ fn run_cmd(args: &[String]) -> ExitCode {
                 eprintln!();
                 eprintln!("  --shim PATH       executable implementing the plzn shim protocol");
                 eprintln!(
-                    "  --cert TYPE       what a test's `chain: [default]` is in this run: ecdsa (P-256, the default), rsa, ecdsa-p384, ecdsa-p521, ed25519, rsa-pss"
+                    "  --cert TYPE       what a test's `chain: [default]` is in this run: ecdsa (P-256, the default), rsa, ecdsa-p384, ecdsa-p521, ed25519, rsa-pss, mldsa44/65/87 (TLS 1.3 only)"
                 );
                 eprintln!("  --verbose, -v     show full step-by-step report for passes");
                 eprintln!("  --json            emit NDJSON case and summary records");
@@ -2030,7 +2030,11 @@ fn resolve_program_chains(
             .find(|kind| {
                 matches!(
                     kind,
-                    plzn::tls::crypto::KeyKind::RsaPss | plzn::tls::crypto::KeyKind::Ed25519
+                    plzn::tls::crypto::KeyKind::RsaPss
+                        | plzn::tls::crypto::KeyKind::Ed25519
+                        | plzn::tls::crypto::KeyKind::MlDsa44
+                        | plzn::tls::crypto::KeyKind::MlDsa65
+                        | plzn::tls::crypto::KeyKind::MlDsa87
                 )
             })
         {
@@ -2039,10 +2043,16 @@ fn resolve_program_chains(
                 kind.dsl_name()
             ));
         }
-        if let Some(kind) = client_types
-            .iter()
-            .find(|key_type| matches!(key_type, KeyType::RsaPss | KeyType::Ed25519))
-        {
+        if let Some(kind) = client_types.iter().find(|key_type| {
+            matches!(
+                key_type,
+                KeyType::RsaPss
+                    | KeyType::Ed25519
+                    | KeyType::MlDsa44
+                    | KeyType::MlDsa65
+                    | KeyType::MlDsa87
+            )
+        }) {
             return Err(format!(
                 "{} client chain cannot authenticate in TLS 1.0/1.1: those versions have no signature-algorithm negotiation for this key type",
                 kind.name()
@@ -2806,9 +2816,13 @@ fn run_shim_backend(
         Some("ecdsa-p521") | Some("p521") => plzn::server::certs::KeyType::EcdsaP521,
         Some("rsa-pss") => plzn::server::certs::KeyType::RsaPss,
         Some("ed25519") => plzn::server::certs::KeyType::Ed25519,
+        // ML-DSA: TLS 1.3 / DTLS 1.3 only.
+        Some("mldsa44") => plzn::server::certs::KeyType::MlDsa44,
+        Some("mldsa65") => plzn::server::certs::KeyType::MlDsa65,
+        Some("mldsa87") => plzn::server::certs::KeyType::MlDsa87,
         Some(other) => {
             eprintln!(
-                "plzn run: unknown --cert {:?} (rsa, ecdsa, ecdsa-p384, ecdsa-p521, ed25519, rsa-pss)",
+                "plzn run: unknown --cert {:?} (rsa, ecdsa, ecdsa-p384, ecdsa-p521, ed25519, rsa-pss, mldsa44, mldsa65, mldsa87)",
                 other
             );
             return ExitCode::from(2);

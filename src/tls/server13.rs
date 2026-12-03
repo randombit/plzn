@@ -1958,13 +1958,12 @@ impl Tls13Server {
                     ("signature", FieldValue::Bytes(v)) => Some(v.clone()),
                     _ => None,
                 });
+        // A label the key can produce also picks the signing scheme; a known
+        // scheme it cannot (another curve's or ML-DSA parameter set's)
+        // relabels a signature made with the key's own scheme.
         let forced_scheme = match forced_label.and_then(SignatureScheme::from_wire_value) {
             Some(scheme) if self.private_key.supports_scheme(scheme) => Some(scheme),
-            Some(_) => {
-                return Err(TlsError::Internal(
-                    "CertificateVerify.algorithm override names a scheme this key cannot produce",
-                ));
-            }
+            Some(_) => Some(self.private_key.default_signature_scheme()),
             None => None,
         };
         let sig_scheme = match forced_scheme {

@@ -6,7 +6,7 @@ lowering, and expectation-matcher unit tests) live under `tests/cases/` instead.
 
 The layout follows protocol, shim role, and scenario kind. Certificate type is
 not a directory dimension: every test explicitly selects its own `chain:`, and
-certificate-specific filenames include `_ecdsa_`, `_ed25519_`, or `_rsa_pss_`.
+certificate-specific filenames include `_ecdsa_`, `_ed25519_`, `_mldsa`, or `_rsa_pss_`.
 
 | Directory | Shim role | Contents |
 |-----------|-----------|----------|

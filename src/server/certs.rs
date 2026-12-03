@@ -39,6 +39,11 @@ pub enum KeyType {
     /// An RSA-2048 key whose SPKI / PKCS#8 say id-RSASSA-PSS, loaded from
     /// `shims/testdata/server_rsa_pss_*`: signs rsa_pss_pss_* only.
     RsaPss,
+    /// ML-DSA-44 / -65 / -87 (FIPS 204), loaded from
+    /// `shims/testdata/server_mldsa*` (rcgen cannot make ML-DSA keys).
+    MlDsa44,
+    MlDsa65,
+    MlDsa87,
 }
 
 impl KeyType {
@@ -50,6 +55,9 @@ impl KeyType {
             KeyType::Ed25519 => "ed25519",
             KeyType::Rsa2048 => "rsa-2048",
             KeyType::RsaPss => "rsa-pss",
+            KeyType::MlDsa44 => "mldsa44",
+            KeyType::MlDsa65 => "mldsa65",
+            KeyType::MlDsa87 => "mldsa87",
         }
     }
 
@@ -61,6 +69,9 @@ impl KeyType {
             "ed25519" => Some(KeyType::Ed25519),
             "rsa" | "rsa-2048" => Some(KeyType::Rsa2048),
             "rsa-pss" => Some(KeyType::RsaPss),
+            "mldsa44" | "ml-dsa-44" => Some(KeyType::MlDsa44),
+            "mldsa65" | "ml-dsa-65" => Some(KeyType::MlDsa65),
+            "mldsa87" | "ml-dsa-87" => Some(KeyType::MlDsa87),
             _ => None,
         }
     }
@@ -97,6 +108,9 @@ impl CertBundle {
                 load_testdata(KeyType::Rsa2048, "server_rsa_2048").or_else(|_| generate_rsa())
             }
             KeyType::RsaPss => load_testdata(KeyType::RsaPss, "server_rsa_pss"),
+            KeyType::MlDsa44 => load_testdata(KeyType::MlDsa44, "server_mldsa44"),
+            KeyType::MlDsa65 => load_testdata(KeyType::MlDsa65, "server_mldsa65"),
+            KeyType::MlDsa87 => load_testdata(KeyType::MlDsa87, "server_mldsa87"),
         }
     }
 

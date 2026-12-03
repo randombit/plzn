@@ -449,6 +449,12 @@ const char* iana_sigalg_to_name(uint16_t id) {
          return "rsa_pss_pss_sha384";
       case 0x080B:
          return "rsa_pss_pss_sha512";
+      case 0x0904:
+         return "mldsa44";
+      case 0x0905:
+         return "mldsa65";
+      case 0x0906:
+         return "mldsa87";
       default:
          throw std::runtime_error("unsupported sigalg code 0x" + std::to_string(id));
    }
@@ -957,7 +963,16 @@ std::string key_type_of_file(const std::string& key_file) {
          break;
       }
       default:
-         out = "";
+         // ML-DSA keys come from the default provider (no legacy base id).
+         if(EVP_PKEY_is_a(k, "ML-DSA-44")) {
+            out = "mldsa44";
+         } else if(EVP_PKEY_is_a(k, "ML-DSA-65")) {
+            out = "mldsa65";
+         } else if(EVP_PKEY_is_a(k, "ML-DSA-87")) {
+            out = "mldsa87";
+         } else {
+            out = "";
+         }
    }
    EVP_PKEY_free(k);
    return out;
@@ -1003,6 +1018,15 @@ bool scheme_fits(uint16_t code, const std::string& key_type, bool strict) {
    }
    if(key_type == "ed25519") {
       return code == 0x0807;
+   }
+   if(key_type == "mldsa44") {
+      return code == 0x0904;
+   }
+   if(key_type == "mldsa65") {
+      return code == 0x0905;
+   }
+   if(key_type == "mldsa87") {
+      return code == 0x0906;
    }
    if(key_type.rfind("ecdsa", 0) == 0) {
       const bool ecdsa = code == 0x0203 || code == 0x0303 || code == 0x0403 || code == 0x0503 || code == 0x0603;

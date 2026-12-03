@@ -441,6 +441,8 @@ pub const CHAIN_RSA: u8 = 1;
 pub const CHAIN_ECDSA: u8 = 2;
 /// An id-RSASSA-PSS key: ECDHE_RSA and DHE_RSA (it cannot do RSA key transport).
 pub const CHAIN_RSA_PSS: u8 = 4;
+/// An ML-DSA key: no TLS 1.2 suite family at all (draft-ietf-tls-mldsa 3).
+pub const CHAIN_MLDSA: u8 = 8;
 
 /// A: a `chain:` / `client_chain:` entry. `Default` is plzn's explicitly
 /// requested run-specific choice, resolved by the runner from `--cert`
@@ -458,6 +460,10 @@ pub enum ChainName {
     EcdsaP384,
     EcdsaP521,
     Ed25519,
+    /// ML-DSA leaves (FIPS 204): TLS 1.3 / DTLS 1.3 only.
+    MlDsa44,
+    MlDsa65,
+    MlDsa87,
 }
 
 impl ChainName {
@@ -472,6 +478,9 @@ impl ChainName {
             "ecdsa_p384" => ChainName::EcdsaP384,
             "ecdsa_p521" => ChainName::EcdsaP521,
             "ed25519" => ChainName::Ed25519,
+            "mldsa44" => ChainName::MlDsa44,
+            "mldsa65" => ChainName::MlDsa65,
+            "mldsa87" => ChainName::MlDsa87,
             _ => return None,
         })
     }
@@ -486,6 +495,9 @@ impl ChainName {
             ChainName::EcdsaP384 => "ecdsa_p384",
             ChainName::EcdsaP521 => "ecdsa_p521",
             ChainName::Ed25519 => "ed25519",
+            ChainName::MlDsa44 => "mldsa44",
+            ChainName::MlDsa65 => "mldsa65",
+            ChainName::MlDsa87 => "mldsa87",
         }
     }
 
@@ -500,6 +512,9 @@ impl ChainName {
             ChainName::EcdsaP384 => KeyType::EcdsaP384,
             ChainName::EcdsaP521 => KeyType::EcdsaP521,
             ChainName::Ed25519 => KeyType::Ed25519,
+            ChainName::MlDsa44 => KeyType::MlDsa44,
+            ChainName::MlDsa65 => KeyType::MlDsa65,
+            ChainName::MlDsa87 => KeyType::MlDsa87,
         }
     }
 
@@ -521,6 +536,7 @@ pub fn key_type_mask(kt: KeyType) -> u8 {
         KeyType::EcdsaP256 | KeyType::EcdsaP384 | KeyType::EcdsaP521 | KeyType::Ed25519 => {
             CHAIN_ECDSA
         }
+        KeyType::MlDsa44 | KeyType::MlDsa65 | KeyType::MlDsa87 => CHAIN_MLDSA,
     }
 }
 

@@ -153,7 +153,7 @@ plays. `client_chain:` selects the client's credentials and defaults to
 
 Accepted chain names are `default`, `rsa_2048` (also `rsa`),
 `rsa_2048_ecdsa_signed`, `rsa_pss`, `ecdsa_p256`, `ecdsa_p384`, `ecdsa_p521`,
-and `ed25519`. Write chain lists on one line, with commas between names.
+`ed25519`, `mldsa44`, `mldsa65` and `mldsa87`. Write chain lists on one line, with commas between names.
 
 `chain: [default]` explicitly selects the run's default credential; it does not
 make the declaration optional. `chain: []` requests no server certificate,

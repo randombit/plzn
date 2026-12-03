@@ -766,9 +766,16 @@ fn lower_with_binding(
             ("client_chain", client_chain_names.as_deref()),
         ] {
             if let Some(name) = names.and_then(|names| {
-                names
-                    .iter()
-                    .find(|name| matches!(name, ir::ChainName::RsaPss | ir::ChainName::Ed25519))
+                names.iter().find(|name| {
+                    matches!(
+                        name,
+                        ir::ChainName::RsaPss
+                            | ir::ChainName::Ed25519
+                            | ir::ChainName::MlDsa44
+                            | ir::ChainName::MlDsa65
+                            | ir::ChainName::MlDsa87
+                    )
+                })
             }) {
                 errors.push(LowerError {
                     span: uut.span,
@@ -4382,6 +4389,9 @@ fn validate_enum_override(field: &str, value: &FieldValue) -> Option<String> {
             "ecdsa_p384",
             "ecdsa_p521",
             "ed25519",
+            "mldsa44",
+            "mldsa65",
+            "mldsa87",
         ],
         "certificate_type" => &["x509", "raw_public_key"],
         "credential" => &[
@@ -4392,6 +4402,9 @@ fn validate_enum_override(field: &str, value: &FieldValue) -> Option<String> {
             "ecdsa_p384",
             "ecdsa_p521",
             "ed25519",
+            "mldsa44",
+            "mldsa65",
+            "mldsa87",
             "untrusted",
             "none",
         ],

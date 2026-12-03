@@ -48,14 +48,15 @@ pub fn parse_chain_keys(chains: &[Chain]) -> Result<Vec<PrivateKey>, TlsError> {
 /// Whether `key` can authenticate a TLS 1.2 suite family: an rsaEncryption key
 /// the RSA families (static RSA included), an id-RSASSA-PSS key the signing
 /// RSA families only, an ECDSA or EdDSA key the ECDHE_ECDSA family (RFC 8422
-/// 5.1.3), a configured PSK the PSK families.
+/// 5.1.3), a configured PSK the PSK families. An ML-DSA key serves none
+/// (draft-ietf-tls-mldsa 3: TLS 1.3 only).
 pub fn key_serves_kex(key: &PrivateKey, kex: KexType, psk: bool) -> bool {
     let rsa_kex = key.is_rsa();
     let rsa = rsa_kex || key.is_rsa_pss();
     match kex {
         KexType::EcdheRsa | KexType::DheRsa => rsa,
         KexType::Rsa => rsa_kex,
-        KexType::EcdheEcdsa => !rsa,
+        KexType::EcdheEcdsa => !rsa && !key.is_mldsa(),
         KexType::Psk | KexType::EcdhePsk => psk,
     }
 }
@@ -97,7 +98,8 @@ pub fn select_client_credential_12(
     sigalgs: &[u16],
 ) -> Option<usize> {
     keys.iter().position(|k| {
-        cert_types.contains(&client_cert_type_for(k))
+        !k.is_mldsa()
+            && cert_types.contains(&client_cert_type_for(k))
             && (sigalgs.is_empty() || select_signature_scheme(k, sigalgs, &[]).is_some())
     })
 }

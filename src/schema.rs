@@ -82,6 +82,9 @@ pub const SIG_ALGS: &[&str] = &[
     "ecdsa_secp521r1_sha512",
     "ed25519",
     "ed448",
+    "mldsa44",
+    "mldsa65",
+    "mldsa87",
 ];
 
 // A: `chain:` / `client_chain:` entries (`rsa` is an alias of `rsa_2048`).
@@ -95,6 +98,9 @@ pub const CHAIN_NAMES: &[&str] = &[
     "ecdsa_p384",
     "ecdsa_p521",
     "ed25519",
+    "mldsa44",
+    "mldsa65",
+    "mldsa87",
 ];
 
 pub fn is_chain_name(name: &str) -> bool {
@@ -719,6 +725,10 @@ pub fn sigalg_wire_value(name: &str) -> Option<u16> {
         "rsa_pss_pss_sha256" => 0x0809,
         "rsa_pss_pss_sha384" => 0x080a,
         "rsa_pss_pss_sha512" => 0x080b,
+        // ML-DSA (draft-ietf-tls-mldsa).
+        "mldsa44" => 0x0904,
+        "mldsa65" => 0x0905,
+        "mldsa87" => 0x0906,
         _ => return None,
     })
 }
@@ -1404,6 +1414,9 @@ const SIGALG_NAMES: &[(&str, u16)] = &[
     ("ecdsa_brainpoolP256r1tls13_sha256", 0x081a),
     ("ecdsa_brainpoolP384r1tls13_sha384", 0x081b),
     ("ecdsa_brainpoolP512r1tls13_sha512", 0x081c),
+    ("mldsa44", 0x0904),
+    ("mldsa65", 0x0905),
+    ("mldsa87", 0x0906),
 ];
 
 /// The canonical name of a signature-scheme wire value.

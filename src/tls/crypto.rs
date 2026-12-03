@@ -3,7 +3,7 @@
 // Rules:
 //
 //   * Every import of `aes_gcm`, `hmac`, `hkdf`, `num_bigint`, `p256`, `x25519_dalek`,
-//     `rsa`, `sha2`, `rand_chacha`, `rand_core`, `x509_cert` lives in
+//     `rsa`, `sha2`, `rand_chacha`, `rand_core`, `x509_cert`, `ml_kem`, `ml_dsa` lives in
 //     this file. No other file in the crate may name those crates.
 //   * Public types are plzn-owned: enum-tagged wrappers that hide
 //     generic parameters and trait-heavy APIs. Callers never see a
@@ -2203,6 +2203,10 @@ pub enum SignatureScheme {
     RsaPssPssSha256, // 0x0809
     RsaPssPssSha384, // 0x080a
     RsaPssPssSha512, // 0x080b
+    // Pure ML-DSA (FIPS 204; draft-ietf-tls-mldsa), TLS 1.3 only.
+    MlDsa44, // 0x0904
+    MlDsa65, // 0x0905
+    MlDsa87, // 0x0906
 }
 
 impl SignatureScheme {
@@ -2227,6 +2231,9 @@ impl SignatureScheme {
             SignatureScheme::RsaPssPssSha256 => 0x0809,
             SignatureScheme::RsaPssPssSha384 => 0x080a,
             SignatureScheme::RsaPssPssSha512 => 0x080b,
+            SignatureScheme::MlDsa44 => 0x0904,
+            SignatureScheme::MlDsa65 => 0x0905,
+            SignatureScheme::MlDsa87 => 0x0906,
         }
     }
 
@@ -2251,11 +2258,15 @@ impl SignatureScheme {
             0x0809 => SignatureScheme::RsaPssPssSha256,
             0x080a => SignatureScheme::RsaPssPssSha384,
             0x080b => SignatureScheme::RsaPssPssSha512,
+            0x0904 => SignatureScheme::MlDsa44,
+            0x0905 => SignatureScheme::MlDsa65,
+            0x0906 => SignatureScheme::MlDsa87,
             _ => return None,
         })
     }
 
-    /// The hash the scheme names (None for Ed25519, which hashes internally).
+    /// The hash the scheme names (None for Ed25519 and ML-DSA, which hash
+    /// internally).
     pub fn hash(self) -> Option<SigHash> {
         Some(match self {
             SignatureScheme::RsaPkcs1Md5 | SignatureScheme::EcdsaMd5 => SigHash::Md5,
@@ -2273,7 +2284,10 @@ impl SignatureScheme {
             | SignatureScheme::RsaPssRsaeSha512
             | SignatureScheme::RsaPssPssSha512
             | SignatureScheme::EcdsaSecp521r1Sha512 => SigHash::Sha512,
-            SignatureScheme::Ed25519 => return None,
+            SignatureScheme::Ed25519
+            | SignatureScheme::MlDsa44
+            | SignatureScheme::MlDsa65
+            | SignatureScheme::MlDsa87 => return None,
         })
     }
 
@@ -2563,6 +2577,189 @@ impl SigningOptions {
     }
 }
 
+// ============================================================
+//                  ML-DSA (FIPS 204)
+// ============================================================
+
+/// The three ML-DSA parameter sets (FIPS 204 4) and their TLS 1.3
+/// SignatureSchemes (draft-ietf-tls-mldsa: mldsa44 0x0904, mldsa65 0x0905,
+/// mldsa87 0x0906).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MlDsaLevel {
+    L44,
+    L65,
+    L87,
+}
+
+impl MlDsaLevel {
+    /// The SPKI / PKCS#8 / signatureAlgorithm OID (RFC 9881 2: id-ml-dsa-*).
+    fn from_oid(oid: &str) -> Option<Self> {
+        Some(match oid {
+            "2.16.840.1.101.3.4.3.17" => MlDsaLevel::L44,
+            "2.16.840.1.101.3.4.3.18" => MlDsaLevel::L65,
+            "2.16.840.1.101.3.4.3.19" => MlDsaLevel::L87,
+            _ => return None,
+        })
+    }
+
+    pub fn scheme(self) -> SignatureScheme {
+        match self {
+            MlDsaLevel::L44 => SignatureScheme::MlDsa44,
+            MlDsaLevel::L65 => SignatureScheme::MlDsa65,
+            MlDsaLevel::L87 => SignatureScheme::MlDsa87,
+        }
+    }
+
+    fn kind(self) -> KeyKind {
+        match self {
+            MlDsaLevel::L44 => KeyKind::MlDsa44,
+            MlDsaLevel::L65 => KeyKind::MlDsa65,
+            MlDsaLevel::L87 => KeyKind::MlDsa87,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum MlDsaVerifyingKey {
+    L44(Box<ml_dsa::VerifyingKey<ml_dsa::MlDsa44>>),
+    L65(Box<ml_dsa::VerifyingKey<ml_dsa::MlDsa65>>),
+    L87(Box<ml_dsa::VerifyingKey<ml_dsa::MlDsa87>>),
+}
+
+impl MlDsaVerifyingKey {
+    /// The SPKI subjectPublicKey is the raw FIPS 204 pkEncode output
+    /// (RFC 9881 4); a wrong length is a malformed key.
+    fn from_raw(level: MlDsaLevel, bytes: &[u8]) -> Result<Self, CryptoError> {
+        fn decode<P: ml_dsa::MlDsaParams>(
+            bytes: &[u8],
+        ) -> Result<Box<ml_dsa::VerifyingKey<P>>, CryptoError> {
+            let enc = ml_dsa::EncodedVerifyingKey::<P>::try_from(bytes)
+                .map_err(|_| CryptoError::BadPublicKey)?;
+            Ok(Box::new(ml_dsa::VerifyingKey::<P>::decode(&enc)))
+        }
+        Ok(match level {
+            MlDsaLevel::L44 => MlDsaVerifyingKey::L44(decode(bytes)?),
+            MlDsaLevel::L65 => MlDsaVerifyingKey::L65(decode(bytes)?),
+            MlDsaLevel::L87 => MlDsaVerifyingKey::L87(decode(bytes)?),
+        })
+    }
+
+    fn level(&self) -> MlDsaLevel {
+        match self {
+            MlDsaVerifyingKey::L44(_) => MlDsaLevel::L44,
+            MlDsaVerifyingKey::L65(_) => MlDsaLevel::L65,
+            MlDsaVerifyingKey::L87(_) => MlDsaLevel::L87,
+        }
+    }
+
+    /// Pure ML-DSA.Verify with an empty context string (draft-ietf-tls-mldsa
+    /// 3: TLS uses the pure variant, ctx = "").
+    fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), CryptoError> {
+        fn check<P: ml_dsa::MlDsaParams>(
+            key: &ml_dsa::VerifyingKey<P>,
+            message: &[u8],
+            signature: &[u8],
+        ) -> Result<(), CryptoError> {
+            let sig = ml_dsa::Signature::<P>::try_from(signature)
+                .map_err(|_| CryptoError::BadSignature)?;
+            if key.verify_with_context(message, &[], &sig) {
+                Ok(())
+            } else {
+                Err(CryptoError::BadSignature)
+            }
+        }
+        match self {
+            MlDsaVerifyingKey::L44(k) => check(k, message, signature),
+            MlDsaVerifyingKey::L65(k) => check(k, message, signature),
+            MlDsaVerifyingKey::L87(k) => check(k, message, signature),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum MlDsaSigningKey {
+    L44(Box<ml_dsa::SigningKey<ml_dsa::MlDsa44>>),
+    L65(Box<ml_dsa::SigningKey<ml_dsa::MlDsa65>>),
+    L87(Box<ml_dsa::SigningKey<ml_dsa::MlDsa87>>),
+}
+
+impl MlDsaSigningKey {
+    fn from_seed(level: MlDsaLevel, seed: &[u8]) -> Result<Self, CryptoError> {
+        let seed: [u8; 32] = seed.try_into().map_err(|_| CryptoError::BadPublicKey)?;
+        let seed = ml_dsa::Seed::from(seed);
+        Ok(match level {
+            MlDsaLevel::L44 => MlDsaSigningKey::L44(Box::new(ml_dsa::SigningKey::from_seed(&seed))),
+            MlDsaLevel::L65 => MlDsaSigningKey::L65(Box::new(ml_dsa::SigningKey::from_seed(&seed))),
+            MlDsaLevel::L87 => MlDsaSigningKey::L87(Box::new(ml_dsa::SigningKey::from_seed(&seed))),
+        })
+    }
+
+    /// The ML-DSA PKCS#8 privateKey (RFC 9881 6): `seed [0] IMPLICIT OCTET
+    /// STRING (SIZE 32)` or `both SEQUENCE { seed OCTET STRING, expandedKey
+    /// OCTET STRING }` (OpenSSL's default output). An expandedKey-only key
+    /// carries no seed and is refused.
+    fn from_pkcs8_private_key(level: MlDsaLevel, body: &[u8]) -> Result<Self, CryptoError> {
+        match body {
+            [0x80, 0x20, seed @ ..] if seed.len() == 32 => Self::from_seed(level, seed),
+            [0x30, ..] => {
+                let mut reader = x509_cert::der::SliceReader::new(body)
+                    .map_err(|_| CryptoError::BadPublicKey)?;
+                let seq = x509_cert::der::asn1::AnyRef::decode(&mut reader)
+                    .map_err(|_| CryptoError::BadPublicKey)?;
+                match seq.value() {
+                    [0x04, 0x20, rest @ ..] if rest.len() >= 32 => {
+                        Self::from_seed(level, &rest[..32])
+                    }
+                    _ => Err(CryptoError::BadPublicKey),
+                }
+            }
+            _ => Err(CryptoError::BadPublicKey),
+        }
+    }
+
+    fn level(&self) -> MlDsaLevel {
+        match self {
+            MlDsaSigningKey::L44(_) => MlDsaLevel::L44,
+            MlDsaSigningKey::L65(_) => MlDsaLevel::L65,
+            MlDsaSigningKey::L87(_) => MlDsaLevel::L87,
+        }
+    }
+
+    fn verifying_key(&self) -> MlDsaVerifyingKey {
+        match self {
+            MlDsaSigningKey::L44(k) => {
+                MlDsaVerifyingKey::L44(Box::new(k.expanded_key().verifying_key()))
+            }
+            MlDsaSigningKey::L65(k) => {
+                MlDsaVerifyingKey::L65(Box::new(k.expanded_key().verifying_key()))
+            }
+            MlDsaSigningKey::L87(k) => {
+                MlDsaVerifyingKey::L87(Box::new(k.expanded_key().verifying_key()))
+            }
+        }
+    }
+
+    /// Pure ML-DSA.Sign, empty context, the deterministic variant (FIPS 204
+    /// 3.4) so a test's signatures repeat like every other plzn random.
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        fn sign<P: ml_dsa::MlDsaParams>(
+            key: &ml_dsa::SigningKey<P>,
+            message: &[u8],
+        ) -> Result<Vec<u8>, CryptoError> {
+            let sig = key
+                .expanded_key()
+                .sign_deterministic(message, &[])
+                .map_err(|_| CryptoError::BadSignature)?;
+            Ok(sig.encode().to_vec())
+        }
+        match self {
+            MlDsaSigningKey::L44(k) => sign(k, message),
+            MlDsaSigningKey::L65(k) => sign(k, message),
+            MlDsaSigningKey::L87(k) => sign(k, message),
+        }
+    }
+}
+
 /// A peer's public key, extracted from their X.509 certificate.
 ///
 /// Only what we need: RSA (for PKCS#1 v1.5 + PSS), and P-256 ECDSA.
@@ -2582,6 +2779,7 @@ enum PublicKeyInner {
     EcdsaP384(p384::ecdsa::VerifyingKey),
     EcdsaP521(p521::ecdsa::VerifyingKey),
     Ed25519(ed25519_dalek::VerifyingKey),
+    MlDsa(MlDsaVerifyingKey),
 }
 
 impl PublicKey {
@@ -2631,7 +2829,7 @@ impl PublicKey {
                 | (PublicKeyInner::EcdsaP384(_), S::EcdsaSecp384r1Sha384)
                 | (PublicKeyInner::EcdsaP521(_), S::EcdsaSecp521r1Sha512)
                 | (PublicKeyInner::Ed25519(_), S::Ed25519)
-        );
+        ) || matches!(&self.inner, PublicKeyInner::MlDsa(k) if k.level().scheme() == scheme);
         if !permitted {
             return Err(CryptoError::BadSignature);
         }
@@ -2655,6 +2853,7 @@ impl PublicKey {
             PublicKeyInner::EcdsaP384(_) => KeyKind::EcdsaP384,
             PublicKeyInner::EcdsaP521(_) => KeyKind::EcdsaP521,
             PublicKeyInner::Ed25519(_) => KeyKind::Ed25519,
+            PublicKeyInner::MlDsa(k) => k.level().kind(),
         }
     }
 
@@ -2754,7 +2953,14 @@ impl PublicKey {
                     inner: PublicKeyInner::Ed25519(key),
                 })
             }
-            _ => Err(CryptoError::UnsupportedSuite),
+            // id-ml-dsa-44/65/87 (RFC 9881 2): parameters absent, the
+            // subjectPublicKey the raw FIPS 204 public key.
+            oid => match MlDsaLevel::from_oid(oid) {
+                Some(level) => Ok(PublicKey {
+                    inner: PublicKeyInner::MlDsa(MlDsaVerifyingKey::from_raw(level, bits)?),
+                }),
+                None => Err(CryptoError::UnsupportedSuite),
+            },
         }
     }
 
@@ -2903,6 +3109,9 @@ impl PublicKey {
                 ed25519_dalek::Verifier::verify(key, message, &sig)
                     .map_err(|_| CryptoError::BadSignature)
             }
+            (PublicKeyInner::MlDsa(key), s) if key.level().scheme() == s => {
+                key.verify(message, signature)
+            }
             // Any (key-type, scheme) combination we didn't enumerate
             // above is either unsupported or a type mismatch (e.g.
             // verifying an RSA signature under an ECDSA key, or an
@@ -3011,6 +3220,7 @@ enum PrivateKeyInner {
     EcdsaP384(p384::ecdsa::SigningKey),
     EcdsaP521(p521::ecdsa::SigningKey),
     Ed25519(ed25519_dalek::SigningKey),
+    MlDsa(MlDsaSigningKey),
 }
 
 /// The algorithm family of a [`PrivateKey`], for choosing signature schemes
@@ -3023,6 +3233,9 @@ pub enum KeyKind {
     EcdsaP384,
     EcdsaP521,
     Ed25519,
+    MlDsa44,
+    MlDsa65,
+    MlDsa87,
 }
 
 impl KeyKind {
@@ -3035,6 +3248,9 @@ impl KeyKind {
             KeyKind::EcdsaP384 => "ecdsa_p384",
             KeyKind::EcdsaP521 => "ecdsa_p521",
             KeyKind::Ed25519 => "ed25519",
+            KeyKind::MlDsa44 => "mldsa44",
+            KeyKind::MlDsa65 => "mldsa65",
+            KeyKind::MlDsa87 => "mldsa87",
         }
     }
 
@@ -3047,6 +3263,9 @@ impl KeyKind {
             "ecdsa_p384" => KeyKind::EcdsaP384,
             "ecdsa_p521" => KeyKind::EcdsaP521,
             "ed25519" => KeyKind::Ed25519,
+            "mldsa44" => KeyKind::MlDsa44,
+            "mldsa65" => KeyKind::MlDsa65,
+            "mldsa87" => KeyKind::MlDsa87,
             _ => return None,
         })
     }
@@ -3094,7 +3313,15 @@ impl PrivateKey {
                         _ => {}
                     }
                 }
-                _ => {}
+                oid => {
+                    if let Some(level) = MlDsaLevel::from_oid(oid) {
+                        return Ok(PrivateKey {
+                            inner: Arc::new(PrivateKeyInner::MlDsa(
+                                MlDsaSigningKey::from_pkcs8_private_key(level, pki.private_key)?,
+                            )),
+                        });
+                    }
+                }
             }
         }
         // Try RSA first.
@@ -3171,7 +3398,7 @@ impl PrivateKey {
                     SignatureScheme::EcdsaSecp521r1Sha512
                 )
                 | (PrivateKeyInner::Ed25519(_), SignatureScheme::Ed25519)
-        )
+        ) || matches!(self.inner.as_ref(), PrivateKeyInner::MlDsa(k) if k.level().scheme() == scheme)
     }
 
     /// The TLS 1.3 CertificateVerify schemes this key can use, in the order the
@@ -3193,11 +3420,22 @@ impl PrivateKey {
             PrivateKeyInner::EcdsaP384(_) => &[SignatureScheme::EcdsaSecp384r1Sha384],
             PrivateKeyInner::EcdsaP521(_) => &[SignatureScheme::EcdsaSecp521r1Sha512],
             PrivateKeyInner::Ed25519(_) => &[SignatureScheme::Ed25519],
+            PrivateKeyInner::MlDsa(k) => match k.level() {
+                MlDsaLevel::L44 => &[SignatureScheme::MlDsa44],
+                MlDsaLevel::L65 => &[SignatureScheme::MlDsa65],
+                MlDsaLevel::L87 => &[SignatureScheme::MlDsa87],
+            },
         }
     }
 
     pub fn is_ed25519(&self) -> bool {
         matches!(self.inner.as_ref(), PrivateKeyInner::Ed25519(_))
+    }
+
+    /// An ML-DSA key: TLS 1.3 CertificateVerify only (draft-ietf-tls-mldsa
+    /// 3), no TLS 1.2 certificate family.
+    pub fn is_mldsa(&self) -> bool {
+        matches!(self.inner.as_ref(), PrivateKeyInner::MlDsa(_))
     }
 
     pub fn kind(&self) -> KeyKind {
@@ -3208,6 +3446,7 @@ impl PrivateKey {
             PrivateKeyInner::EcdsaP384(_) => KeyKind::EcdsaP384,
             PrivateKeyInner::EcdsaP521(_) => KeyKind::EcdsaP521,
             PrivateKeyInner::Ed25519(_) => KeyKind::Ed25519,
+            PrivateKeyInner::MlDsa(k) => k.level().kind(),
         }
     }
 
@@ -3236,6 +3475,7 @@ impl PrivateKey {
             PrivateKeyInner::EcdsaP384(_) => vec![SignatureScheme::EcdsaSecp384r1Sha384],
             PrivateKeyInner::EcdsaP521(_) => vec![SignatureScheme::EcdsaSecp521r1Sha512],
             PrivateKeyInner::Ed25519(_) => vec![SignatureScheme::Ed25519],
+            PrivateKeyInner::MlDsa(k) => vec![k.level().scheme()],
         }
     }
 
@@ -3268,6 +3508,7 @@ impl PrivateKey {
             PrivateKeyInner::EcdsaP384(_) => SignatureScheme::EcdsaSecp384r1Sha384,
             PrivateKeyInner::EcdsaP521(_) => SignatureScheme::EcdsaSecp521r1Sha512,
             PrivateKeyInner::Ed25519(_) => SignatureScheme::Ed25519,
+            PrivateKeyInner::MlDsa(k) => k.level().scheme(),
         }
     }
 
@@ -3291,6 +3532,9 @@ impl PrivateKey {
             },
             PrivateKeyInner::Ed25519(sk) => PublicKey {
                 inner: PublicKeyInner::Ed25519(sk.verifying_key()),
+            },
+            PrivateKeyInner::MlDsa(sk) => PublicKey {
+                inner: PublicKeyInner::MlDsa(sk.verifying_key()),
             },
         }
     }
@@ -3350,6 +3594,12 @@ impl PrivateKey {
                 // RFC 8446 4.2.3 / RFC 8032: the wire form is the raw 64-byte
                 // signature; pure Ed25519 hashes internally.
                 Ok(key.sign(message).to_bytes().to_vec())
+            }
+            PrivateKeyInner::MlDsa(key) => {
+                if scheme != key.level().scheme() || opts.tls11 {
+                    return Err(CryptoError::UnsupportedSuite);
+                }
+                key.sign(message)
             }
         }
     }
@@ -3570,6 +3820,9 @@ fn certificate_signature_scheme(oid: &str) -> Option<SignatureScheme> {
         "1.2.840.10045.4.3.3" => SignatureScheme::EcdsaSecp384r1Sha384, // ecdsa-with-SHA384
         "1.2.840.10045.4.3.4" => SignatureScheme::EcdsaSecp521r1Sha512, // ecdsa-with-SHA512
         "1.3.101.112" => SignatureScheme::Ed25519,                  // id-Ed25519
+        "2.16.840.1.101.3.4.3.17" => SignatureScheme::MlDsa44,      // id-ml-dsa-44
+        "2.16.840.1.101.3.4.3.18" => SignatureScheme::MlDsa65,      // id-ml-dsa-65
+        "2.16.840.1.101.3.4.3.19" => SignatureScheme::MlDsa87,      // id-ml-dsa-87
         "1.2.840.113549.1.1.4" => SignatureScheme::RsaPkcs1Md5,     // md5WithRSAEncryption
         "1.2.840.113549.1.1.5" => SignatureScheme::RsaPkcs1Sha1,    // sha1WithRSAEncryption
         "1.2.840.113549.1.1.14" => SignatureScheme::RsaPkcs1Sha224, // sha224WithRSAEncryption
@@ -5695,5 +5948,171 @@ mod t3_signing_tests {
                 h.output_len()
             );
         }
+    }
+}
+
+// ML-DSA (FIPS 204) keys, signatures and certificates, against the
+// OpenSSL-made fixtures in shims/testdata (gen_client_ee.sh mldsa).
+#[cfg(test)]
+mod mldsa_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn testdata(name: &str) -> Vec<u8> {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("shims")
+            .join("testdata");
+        std::fs::read(root.join(name)).unwrap_or_else(|e| panic!("{}: {}", name, e))
+    }
+
+    const LEVELS: [(&str, KeyKind, SignatureScheme, u16); 3] = [
+        (
+            "mldsa44",
+            KeyKind::MlDsa44,
+            SignatureScheme::MlDsa44,
+            0x0904,
+        ),
+        (
+            "mldsa65",
+            KeyKind::MlDsa65,
+            SignatureScheme::MlDsa65,
+            0x0905,
+        ),
+        (
+            "mldsa87",
+            KeyKind::MlDsa87,
+            SignatureScheme::MlDsa87,
+            0x0906,
+        ),
+    ];
+
+    #[test]
+    fn seed_only_keys_sign_for_their_certificate_and_scheme_only() {
+        for (name, kind, scheme, wire) in LEVELS {
+            assert_eq!(scheme.wire_value(), wire);
+            assert_eq!(SignatureScheme::from_wire_value(wire), Some(scheme));
+            assert_eq!(scheme.hash(), None);
+            let sk =
+                PrivateKey::from_pkcs8_der(&testdata(&format!("client_ee_{name}_key.pkcs8.der")))
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(sk.kind(), kind);
+            assert_eq!(KeyKind::from_dsl_name(name), Some(kind));
+            assert!(sk.is_mldsa());
+            assert_eq!(sk.tls13_signing_schemes(), &[scheme]);
+            assert_eq!(sk.default_signature_scheme(), scheme);
+            for (_, _, other, _) in LEVELS {
+                assert_eq!(sk.supports_scheme(other), other == scheme);
+            }
+            assert!(!sk.supports_scheme(SignatureScheme::Ed25519));
+
+            // The key matches the OpenSSL-issued certificate's SPKI.
+            let cert = testdata(&format!("client_ee_{name}_cert.der"));
+            let pk = PublicKey::from_certificate_der(&cert).expect("ML-DSA SPKI");
+            assert_eq!(pk.kind(), kind);
+            let msg = b"TLS 1.3, client CertificateVerify";
+            let sig = sk.sign(scheme, msg).unwrap();
+            // Deterministic: a test's signature repeats.
+            assert_eq!(sig, sk.sign(scheme, msg).unwrap());
+            pk.verify_tls13(scheme, msg, &sig)
+                .expect("sign-then-verify");
+            assert!(pk.verify_tls13(scheme, b"other", &sig).is_err());
+            let mut bad = sig.clone();
+            bad[7] ^= 1;
+            assert!(pk.verify_tls13(scheme, msg, &bad).is_err());
+            assert!(pk.verify_tls13(scheme, msg, &sig[..sig.len() - 1]).is_err());
+            // Another level's codepoint on this key is refused, signing too.
+            for (_, _, other, _) in LEVELS.iter().filter(|l| l.2 != scheme) {
+                assert!(pk.verify_tls13(*other, msg, &sig).is_err());
+                assert!(sk.sign(*other, msg).is_err());
+            }
+            assert!(sk.sign(SignatureScheme::Ed25519, msg).is_err());
+        }
+    }
+
+    #[test]
+    fn openssl_self_signed_certificates_verify() {
+        // The server bundles are self-signed with ML-DSA by OpenSSL: their
+        // signatures are an interop known answer for plzn's verifier.
+        for (name, kind, scheme, _) in LEVELS {
+            let pem = testdata(&format!("server_{name}_cert.pem"));
+            let der = rustls_pemfile::certs(&mut pem.as_slice())
+                .next()
+                .unwrap()
+                .unwrap()
+                .as_ref()
+                .to_vec();
+            assert_eq!(
+                certificate_signature_metadata(&der).unwrap(),
+                (scheme, true),
+                "{name}"
+            );
+            assert_eq!(PublicKey::from_certificate_der(&der).unwrap().kind(), kind);
+            let key = PublicKey::from_certificate_der(&der).unwrap();
+            verify_issued_by(&key, &parse_chain_cert(&der).unwrap())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            // A flipped bit in the certificate signature fails.
+            let mut bad = der.clone();
+            let last = bad.len() - 1;
+            bad[last] ^= 1;
+            assert!(verify_issued_by(&key, &parse_chain_cert(&bad).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn both_form_private_key_uses_the_seed() {
+        // RFC 9881 6 `both`: SEQUENCE { seed OCTET STRING (32), expandedKey
+        // OCTET STRING }. plzn re-derives from the seed, so the expanded key's
+        // bytes do not matter here.
+        let seed_only = testdata("client_ee_mldsa44_key.pkcs8.der");
+        let seed = &seed_only[seed_only.len() - 32..];
+        let expanded = vec![0u8; 2560];
+        let mut inner = vec![0x04, 0x20];
+        inner.extend_from_slice(seed);
+        inner.extend_from_slice(&[0x04, 0x82, 0x0a, 0x00]);
+        inner.extend_from_slice(&expanded);
+        let mut both = vec![0x30, 0x82];
+        both.extend_from_slice(&(inner.len() as u16).to_be_bytes());
+        both.extend_from_slice(&inner);
+        let mut body = vec![0x04, 0x82];
+        body.extend_from_slice(&(both.len() as u16).to_be_bytes());
+        body.extend_from_slice(&both);
+        let mut pki = vec![
+            0x02, 0x01, 0x00, // version
+            0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11,
+        ];
+        pki.extend_from_slice(&body);
+        let mut der = vec![0x30, 0x82];
+        der.extend_from_slice(&(pki.len() as u16).to_be_bytes());
+        der.extend_from_slice(&pki);
+
+        let a = PrivateKey::from_pkcs8_der(&seed_only).unwrap();
+        let b = PrivateKey::from_pkcs8_der(&der).expect("both form");
+        let msg = b"m";
+        assert_eq!(
+            a.sign(SignatureScheme::MlDsa44, msg).unwrap(),
+            b.sign(SignatureScheme::MlDsa44, msg).unwrap()
+        );
+    }
+
+    #[test]
+    fn mldsa_keys_serve_no_tls12_family() {
+        use crate::ir::KexType;
+        let sk = PrivateKey::from_pkcs8_der(&testdata("client_ee_mldsa65_key.pkcs8.der")).unwrap();
+        for kex in [
+            KexType::Rsa,
+            KexType::EcdheRsa,
+            KexType::DheRsa,
+            KexType::EcdheEcdsa,
+        ] {
+            assert!(!crate::tls::chains::key_serves_kex(&sk, kex, false));
+        }
+        assert_eq!(
+            crate::tls::chains::select_server_chain_13(std::slice::from_ref(&sk), &[0x0905]),
+            Some(0)
+        );
+        assert_eq!(
+            crate::tls::chains::select_server_chain_13(std::slice::from_ref(&sk), &[0x0904]),
+            None
+        );
     }
 }

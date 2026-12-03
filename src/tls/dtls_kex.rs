@@ -148,6 +148,18 @@ pub fn named_client_credential(name: &str) -> Option<(Vec<u8>, Vec<u8>)> {
             "client_ee_ed25519_cert.der",
             "client_ee_ed25519_key.pkcs8.der",
         ),
+        "mldsa44" => (
+            "client_ee_mldsa44_cert.der",
+            "client_ee_mldsa44_key.pkcs8.der",
+        ),
+        "mldsa65" => (
+            "client_ee_mldsa65_cert.der",
+            "client_ee_mldsa65_key.pkcs8.der",
+        ),
+        "mldsa87" => (
+            "client_ee_mldsa87_cert.der",
+            "client_ee_mldsa87_key.pkcs8.der",
+        ),
         "untrusted" => (
             "untrusted_client_cert.der",
             "untrusted_client_key.pkcs8.der",

@@ -165,6 +165,9 @@ mod tests {
             "client_ee_ecdsa_p384",
             "client_ee_ecdsa_p521",
             "client_ee_ed25519",
+            "client_ee_mldsa44",
+            "client_ee_mldsa65",
+            "client_ee_mldsa87",
         ] {
             let cert = std::fs::read(root.join(format!("{}_cert.der", name))).unwrap();
             verify_client_chain(&[&cert], &anchors)
