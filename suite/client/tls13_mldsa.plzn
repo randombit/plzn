@@ -1,0 +1,239 @@
+# ML-DSA (FIPS 204) certificates in TLS 1.3 (draft-ietf-tls-mldsa), shim as
+# the client: plzn serves ML-DSA chains and signs, and requests ML-DSA client
+# credentials. Every library here offers the three ML-DSA schemes in its
+# default signature_algorithms, which the server-certificate cases assert.
+
+plzn tls "client/tls13-mldsa/server-certificate-mldsa44" {
+  syntax 1.0
+  rfc 8446 section 4.4.3
+  chain: [mldsa44]
+  uut client { versions: [tls13] }
+  flow handshake {
+    recv ClientHello { signature_algorithms: [mldsa44] }
+    send CertificateVerify { algorithm: mldsa44 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-mldsa/server-certificate-mldsa65" {
+  syntax 1.0
+  rfc 8446 section 4.4.3
+  chain: [mldsa65]
+  uut client { versions: [tls13] }
+  flow handshake {
+    recv ClientHello { signature_algorithms: [mldsa65] }
+    send CertificateVerify { algorithm: mldsa65 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-mldsa/server-certificate-mldsa87" {
+  syntax 1.0
+  rfc 8446 section 4.4.3
+  chain: [mldsa87]
+  uut client { versions: [tls13] }
+  flow handshake {
+    recv ClientHello { signature_algorithms: [mldsa87] }
+    send CertificateVerify { algorithm: mldsa87 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-mldsa/server-certificate-verify-corrupted" {
+  syntax 1.0
+  rfc 8446 section 4.4.3
+  chain: [mldsa65]
+  uut client { versions: [tls13] }
+  matrix {
+    # After the 2-byte length: c_tilde, the z vector, and the final byte of
+    # the hint encoding.
+    pos in [2, 102, -1]
+  }
+  flow handshake {
+    send CertificateVerify @ xor[handshake.signature, $pos] = 0x01
+  }
+  expect alert fatal/decrypt_error
+}
+
+# The server's CertificateVerify names another ML-DSA parameter set than its
+# certificate's key (RFC 8446 4.4.3).
+plzn tls "client/tls13-mldsa/server-certificate-verify-wrong-parameter-set" {
+  syntax 1.0
+  rfc 8446 section 4.4.3
+  chain: [mldsa65]
+  uut client { versions: [tls13] }
+  flow handshake {
+    send CertificateVerify { algorithm: mldsa87 }
+    wait 300ms
+  }
+  expect alert fatal/illegal_parameter
+  # rustls maps a key / scheme mismatch to decrypt_error (Error::UnsupportedSignatureAlgorithmForPublicKeyContext).
+  expect alert fatal/decrypt_error if rustls
+}
+
+# The scheme matches the key but was not in the client's signature_algorithms.
+plzn tls "client/tls13-mldsa/server-certificate-verify-unoffered" {
+  syntax 1.0
+  rfc 8446 section 4.4.3
+  chain: [mldsa65]
+  uut client {
+    versions: [tls13]
+    verify_prefs: [ecdsa_secp256r1_sha256]
+  }
+  flow handshake {
+    recv ClientHello
+    send CertificateVerify { algorithm: mldsa65 }
+    wait 300ms
+  }
+  expect alert fatal/illegal_parameter
+  expect alert fatal/handshake_failure if openssl
+}
+
+plzn tls "client/tls13-mldsa/client-certificate-mldsa44" {
+  syntax 1.0
+  rfc 8446 section 4.4.3
+  chain: [default]
+  client_chain: [mldsa44]
+  uut client { versions: [tls13] }
+  peer { request_client_cert: true }
+  flow handshake {
+    recv ClientHello
+    send ServerHello
+    send EncryptedExtensions
+    send CertificateRequest { +ext signature_algorithms = [mldsa44] }
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Certificate { entries: 1, leaf_key: mldsa44 }
+    recv CertificateVerify { algorithm: mldsa44 }
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-mldsa/client-certificate-mldsa65" {
+  syntax 1.0
+  rfc 8446 section 4.4.3
+  chain: [default]
+  client_chain: [mldsa65]
+  uut client { versions: [tls13] }
+  peer { request_client_cert: true }
+  flow handshake {
+    recv ClientHello
+    send ServerHello
+    send EncryptedExtensions
+    send CertificateRequest { +ext signature_algorithms = [mldsa65] }
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Certificate { entries: 1, leaf_key: mldsa65 }
+    recv CertificateVerify { algorithm: mldsa65 }
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-mldsa/client-certificate-mldsa87" {
+  syntax 1.0
+  rfc 8446 section 4.4.3
+  chain: [default]
+  client_chain: [mldsa87]
+  uut client { versions: [tls13] }
+  peer { request_client_cert: true }
+  flow handshake {
+    recv ClientHello
+    send ServerHello
+    send EncryptedExtensions
+    send CertificateRequest { +ext signature_algorithms = [mldsa87] }
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Certificate { entries: 1, leaf_key: mldsa87 }
+    recv CertificateVerify { algorithm: mldsa87 }
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# A client holding ML-DSA and ECDSA credentials answers with the one the
+# CertificateRequest can take.
+plzn tls "client/tls13-mldsa/dual-credential-selects-mldsa" {
+  syntax 1.0
+  rfc 8446 section 4.4.2.3
+  chain: [default]
+  client_chain: [ecdsa_p256, mldsa65]
+  uut client { versions: [tls13] }
+  peer { request_client_cert: true }
+  flow handshake {
+    recv ClientHello
+    send ServerHello
+    send EncryptedExtensions
+    send CertificateRequest { +ext signature_algorithms = [mldsa65] }
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Certificate { entries: 1, leaf_key: mldsa65 }
+    recv CertificateVerify { algorithm: mldsa65 }
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-mldsa/raw-public-key-server-authentication" {
+  syntax 1.0
+  rfc 7250 section 4.2
+  chain: [mldsa65]
+  uut client {
+    versions: [tls13]
+    server_certificate_types: [raw_public_key]
+  }
+  peer { capabilities: [offer_rpk] }
+  flow handshake {
+    recv ClientHello { ext server_certificate_type == [raw_public_key] }
+    send CertificateVerify { algorithm: mldsa65 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-mldsa/raw-public-key-client-authentication" {
+  syntax 1.0
+  rfc 7250 section 4.1
+  chain: [default]
+  client_chain: [mldsa65]
+  uut client {
+    versions: [tls13]
+    client_certificate_types: [raw_public_key]
+  }
+  peer { request_client_cert: true, capabilities: [offer_rpk] }
+  flow handshake {
+    recv ClientHello { ext client_certificate_type == [raw_public_key] }
+    send ServerHello
+    send EncryptedExtensions
+    send CertificateRequest { +ext signature_algorithms = [mldsa65] }
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Certificate { leaf_key: mldsa65 }
+    recv CertificateVerify { algorithm: mldsa65 }
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

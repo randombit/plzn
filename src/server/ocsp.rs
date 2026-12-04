@@ -84,6 +84,21 @@ fn signature_algorithm(pk: &PrivateKey) -> (Vec<u8>, SignatureScheme) {
             seq(&[tlv(0x06, &[0x2b, 0x65, 0x70])]),
             SignatureScheme::Ed25519,
         ),
+        // id-ml-dsa-44 / -65 / -87 (RFC 9881 2), no parameters.
+        s @ (SignatureScheme::MlDsa44 | SignatureScheme::MlDsa65 | SignatureScheme::MlDsa87) => {
+            let last = match s {
+                SignatureScheme::MlDsa44 => 0x11,
+                SignatureScheme::MlDsa65 => 0x12,
+                _ => 0x13,
+            };
+            (
+                seq(&[tlv(
+                    0x06,
+                    &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, last],
+                )]),
+                s,
+            )
+        }
         _ => (
             // sha256WithRSAEncryption, NULL parameters
             seq(&[
@@ -192,6 +207,7 @@ mod tests {
             KeyType::EcdsaP256,
             KeyType::EcdsaP384,
             KeyType::Ed25519,
+            KeyType::MlDsa65,
         ] {
             let bundle = CertBundle::generate(kt).unwrap();
             let der =

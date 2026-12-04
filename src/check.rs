@@ -71,7 +71,7 @@ fn check_test(t: &Test, errs: &mut Vec<CheckError>) {
                             span: n.span,
                             category: "unknown chain".into(),
                             message: format!(
-                                "`{}` is not a chain name (default, rsa_2048, rsa_pss, ecdsa_p256, ecdsa_p384, ecdsa_p521, ed25519)",
+                                "`{}` is not a chain name (default, rsa_2048, rsa_pss, ecdsa_p256, ecdsa_p384, ecdsa_p521, ed25519, mldsa44, mldsa65, mldsa87)",
                                 n.name
                             ),
                             suggestions: sug,

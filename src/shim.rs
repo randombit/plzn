@@ -1223,6 +1223,9 @@ fn client_ee_base(kt: crate::server::certs::KeyType) -> &'static str {
         KeyType::EcdsaP384 => "client_ee_ecdsa_p384",
         KeyType::EcdsaP521 => "client_ee_ecdsa_p521",
         KeyType::Ed25519 => "client_ee_ed25519",
+        KeyType::MlDsa44 => "client_ee_mldsa44",
+        KeyType::MlDsa65 => "client_ee_mldsa65",
+        KeyType::MlDsa87 => "client_ee_mldsa87",
     }
 }
 

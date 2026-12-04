@@ -6859,7 +6859,7 @@ fn plan_certificate_verify(
             // with any hash, PSS, ECDSA over any hash, Ed25519.
             ("sign_with", FieldValue::U16(v)) => {
                 scheme = SignatureScheme::from_wire_value(*v).ok_or(TlsError::Internal(
-                    "`sign_with` names a signature scheme plzn cannot produce (RSA PKCS#1 / PSS, ECDSA, Ed25519 only)",
+                    "`sign_with` names a signature scheme plzn cannot produce (RSA PKCS#1 / PSS, ECDSA, Ed25519, ML-DSA only)",
                 ))?;
             }
             // The scheme ADVERTISED in the message: relabel only.

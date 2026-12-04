@@ -1,0 +1,103 @@
+# ML-DSA (FIPS 204) certificates over DTLS 1.3 (draft-ietf-tls-mldsa). The
+# ML-DSA-87 Certificate and CertificateVerify (a 4627-byte signature) are far
+# larger than a datagram, so these also exercise handshake fragmentation.
+
+plzn tls "dtls13/mldsa/server-certificate-mldsa44" {
+  syntax 1.0
+  rfc 9147 section 5.3
+  rfc 8446 section 4.4.3
+  chain: [mldsa44]
+  uut server { versions: [dtls13] }
+  flow handshake {
+    send ClientHello { +ext signature_algorithms = [mldsa44] }
+    recv Certificate { leaf_key: mldsa44 }
+    recv CertificateVerify { algorithm: mldsa44 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/mldsa/server-certificate-mldsa65" {
+  syntax 1.0
+  rfc 9147 section 5.3
+  rfc 8446 section 4.4.3
+  chain: [mldsa65]
+  uut server { versions: [dtls13] }
+  flow handshake {
+    send ClientHello { +ext signature_algorithms = [mldsa65] }
+    recv Certificate { leaf_key: mldsa65 }
+    recv CertificateVerify { algorithm: mldsa65 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/mldsa/server-certificate-mldsa87" {
+  syntax 1.0
+  rfc 9147 section 5.3
+  rfc 8446 section 4.4.3
+  chain: [mldsa87]
+  uut server { versions: [dtls13] }
+  flow handshake {
+    send ClientHello { +ext signature_algorithms = [mldsa87] }
+    recv Certificate { leaf_key: mldsa87 }
+    recv CertificateVerify { algorithm: mldsa87 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/mldsa/client-verifies-mldsa87-server" {
+  syntax 1.0
+  rfc 9147 section 5.3
+  rfc 8446 section 4.4.3
+  chain: [mldsa87]
+  # BoringSSL leaves ML-DSA out of its default verify list.
+  uut client { versions: [dtls13], verify_prefs: [mldsa87] }
+  flow handshake {
+    recv ClientHello { signature_algorithms: [mldsa87] }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/mldsa/client-certificate-verify-corrupted" {
+  syntax 1.0
+  rfc 9147 section 5.3
+  rfc 8446 section 4.4.3
+  chain: [mldsa65]
+  uut client { versions: [dtls13], verify_prefs: [mldsa65] }
+  flow handshake {
+    send CertificateVerify @ xor[handshake.signature, 102] = 0x01
+  }
+  expect alert fatal/decrypt_error
+}
+
+plzn tls "dtls13/mldsa/client-auth-mldsa65" {
+  syntax 1.0
+  rfc 9147 section 5.3
+  rfc 8446 section 4.4.3
+  chain: [default]
+  client_chain: [mldsa65]
+  uut client { versions: [dtls13] }
+  peer { request_client_cert: true }
+  flow handshake {
+    recv ClientHello
+    send ServerHello
+    send EncryptedExtensions
+    send CertificateRequest { +ext signature_algorithms = [mldsa65] }
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Certificate { entries: 1, leaf_key: mldsa65 }
+    recv CertificateVerify { algorithm: mldsa65 }
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

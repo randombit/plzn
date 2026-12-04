@@ -4251,7 +4251,7 @@ plzn tls "gen/all-forms" {
     send ClientHello {
       cipher_suites: [AES_128_GCM_SHA256, 0x0100..0x0104, ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 * 2]
       +ext supported_groups = [secp256r1, 0x01ff, 11200, $base..$base + 255]
-      +ext signature_algorithms = [rsa_pss_rsae_sha256, 0x0904, rsa_pkcs1_sha256 * 2]
+      +ext signature_algorithms = [rsa_pss_rsae_sha256, 0x0f0f, rsa_pkcs1_sha256 * 2]
       +ext alpn = ["A" * 3, "http/1.1"]
       +ext padding = $n
       +ext each [0x0100..0x0103, $n]

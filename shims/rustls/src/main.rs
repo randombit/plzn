@@ -648,7 +648,8 @@ impl rustls::server::ProducesTickets for TestTicketer {
 // `credentials.client_chains` what it presents as a client; absent lists fall
 // back to the legacy cert_file / key_file (+ second_*) pair. Each entry names
 // its key type (rsa_2048, rsa_pss, ecdsa_p256, ecdsa_p384, ecdsa_p521,
-// ed25519); a missing name is inferred from the certificate's SPKI.
+// ed25519, mldsa44, mldsa65, mldsa87); a missing name is inferred from the
+// certificate's SPKI.
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default)]
@@ -764,8 +765,21 @@ fn infer_key_type(leaf: &[u8]) -> String {
     const ED25519: &[u8] = &[0x06, 0x03, 0x2b, 0x65, 0x70];
     const RSASSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
     const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+    // id-ml-dsa-44 / -65 / -87 (2.16.840.1.101.3.4.3.17 .. 19), minus the last arc.
+    const ML_DSA: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03];
     let has = |pat: &[u8]| leaf.windows(pat.len()).any(|w| w == pat);
-    if has(P256) {
+    let ml_dsa = |last: u8| {
+        let mut oid = ML_DSA.to_vec();
+        oid.push(last);
+        has(&oid)
+    };
+    if ml_dsa(0x11) {
+        "mldsa44".into()
+    } else if ml_dsa(0x12) {
+        "mldsa65".into()
+    } else if ml_dsa(0x13) {
+        "mldsa87".into()
+    } else if has(P256) {
         "ecdsa_p256".into()
     } else if has(P384) {
         "ecdsa_p384".into()
@@ -802,6 +816,9 @@ fn scheme_fits(scheme: rustls::SignatureScheme, key_type: &str) -> bool {
         "ecdsa_p384" => scheme == S::ECDSA_NISTP384_SHA384,
         "ecdsa_p521" => scheme == S::ECDSA_NISTP521_SHA512,
         "ed25519" => scheme == S::ED25519,
+        "mldsa44" => scheme == S::ML_DSA_44,
+        "mldsa65" => scheme == S::ML_DSA_65,
+        "mldsa87" => scheme == S::ML_DSA_87,
         _ => false,
     }
 }

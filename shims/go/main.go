@@ -436,7 +436,7 @@ func preflight(cfg *config) error {
 		common := false
 		for _, key := range cfg.Requires.ServerKey {
 			switch strings.ReplaceAll(strings.ToLower(key), "-", "_") {
-			case "rsa", "rsa_2048", "rsa_pss", "ecdsa", "ecdsa_p256", "ecdsa_p384", "ecdsa_p521", "ed25519":
+			case "rsa", "rsa_2048", "rsa_pss", "ecdsa", "ecdsa_p256", "ecdsa_p384", "ecdsa_p521", "ed25519", "mldsa44", "mldsa65", "mldsa87":
 				common = true
 			}
 		}

@@ -51,6 +51,7 @@ hkdf = "0.12"
 hmac = "0.12"
 md-5 = "0.10"
 ml-kem = "0.3.2"
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
 num-bigint = "0.4"
 p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
 p384 = { version = "0.13", features = ["ecdsa", "ecdh"] }
