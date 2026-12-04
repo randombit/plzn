@@ -1128,6 +1128,10 @@ void run_tls_connection(const ShimConfig& cfg,
             // the protocol guard explicit for hand-written configurations.
             throw std::runtime_error("set_timeout is unsupported by Botan's live Channel API");
          }
+         if(ev.opcode == DtlsOpcode::ExpectPeerRestarts) {
+            // Likewise refused up front (requires.peer_restarts).
+            throw std::runtime_error("expect peer_restarts is unsupported by this shim");
+         }
          chan->received_data(ev.packet.data(), ev.packet.size());
          callbacks->send_key_material(connection_index);
          // `uut { renegotiate_after_handshake }`: the DTLS client, like the TLS
@@ -1332,6 +1336,15 @@ int main(int argc, char* argv[]) {
    if(cfg.requires_dynamic_timeout) {
       plzn::report_result(plzn::ShimResult::UnsupportedConfig,
                           "set_timeout: Botan has no API to rescale a live DTLS retransmission timer");
+   }
+   // The shim in Botan's own tree (src/plzn_shim) implements these three. This
+   // one is built against releases which have neither Policy::dtls_cookie_lifetime
+   // nor Callbacks::tls_dtls_peer_restarted.
+   if(cfg.dtls_cookie_lifetime_s.has_value()) {
+      plzn::report_unsupported("dtls_cookie_lifetime_s", "needs Botan's Policy::dtls_cookie_lifetime");
+   }
+   if(cfg.dtls_restart_handover.has_value() || cfg.requires_peer_restarts) {
+      plzn::report_unsupported("peer_restarts", "needs Botan's Callbacks::tls_dtls_peer_restarted");
    }
    if(cfg.compress_certificate) {
       plzn::report_result(plzn::ShimResult::UnsupportedConfig,

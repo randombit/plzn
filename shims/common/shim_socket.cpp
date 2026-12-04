@@ -191,6 +191,12 @@ DtlsEvent ShimSocket::read_dtls_event() {
       return DtlsEvent{DtlsOpcode::UpdateTimeout, {}, 0, load_be32(millis_bytes), 0};
    }
 
+   if(opcode == 'R') {
+      uint8_t count_bytes[4];
+      read_exactly(count_bytes, sizeof(count_bytes));
+      return DtlsEvent{DtlsOpcode::ExpectPeerRestarts, {}, 0, 0, 0, load_be32(count_bytes)};
+   }
+
    if(opcode == 'C') {
       uint8_t command = 0;
       read_exactly(&command, 1);

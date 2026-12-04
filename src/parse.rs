@@ -20,7 +20,7 @@ use crate::lex::{Tok, Token};
 /// reset MINOR, when a test that was valid stops parsing or changes meaning.
 /// There is one grammar: a test from another major revision is rejected, not
 /// parsed under its own rules.
-pub const SYNTAX_VERSION: (u32, u32) = (1, 1);
+pub const SYNTAX_VERSION: (u32, u32) = (1, 2);
 
 /// Whether a parser implementing `implemented` can run a test written against
 /// `declared`: the same major revision, and no newer minor revision.
@@ -1381,6 +1381,8 @@ impl<'a> Parser<'a> {
             dtls_require_cookie: None,
             dtls_epoch0_restart: None,
             dtls_max_hello_verify_requests: None,
+            dtls_cookie_lifetime_s: None,
+            dtls_restart_handover: None,
             numeric_literals: Vec::new(),
             min_key_update_interval_ms: None,
             psk_secret: None,
@@ -1527,6 +1529,11 @@ impl<'a> Parser<'a> {
                     block.dtls_max_hello_verify_requests =
                         Some(self.parse_uut_u32("dtls_max_hello_verify_requests")?)
                 }
+                "dtls_cookie_lifetime_s" => {
+                    block.dtls_cookie_lifetime_s =
+                        Some(self.parse_uut_u32("dtls_cookie_lifetime_s")?)
+                }
+                "dtls_restart_handover" => block.dtls_restart_handover = Some(self.parse_bool()?),
                 "min_key_update_interval_ms" => {
                     block.min_key_update_interval_ms =
                         Some(self.parse_uut_u32("min_key_update_interval_ms")?)
@@ -1569,8 +1576,8 @@ impl<'a> Parser<'a> {
                              session_tickets, max_early_data, max_cert_list, record_size_limit, max_handshake_message_size, records_per_traffic_key, key_update, extended_master_secret, encrypt_then_mac, \
                              middlebox_compat, compress_certificate, raw_public_key, server_certificate_types, client_certificate_types, mtu, initial_timeout_ms, dtls_max_retransmissions, \
                              dtls_max_timeout_ms, dtls_flight_timeout_ms, dtls_require_cookie, dtls_epoch0_restart, \
-                             dtls_max_hello_verify_requests, \
-                             min_key_update_interval_ms, \
+                             dtls_max_hello_verify_requests, dtls_cookie_lifetime_s, \
+                             dtls_restart_handover, min_key_update_interval_ms, \
                              psk_secret, psk_identity, client_cert, renegotiate_after_handshake, \
                              half_rtt_data, ocsp_stapling, post_handshake_auth, \
                              hello_request_after_app_data, require_client_cert_on_renegotiation",
@@ -2477,7 +2484,7 @@ impl<'a> Parser<'a> {
         Err(ParseError {
             span: t.as_ref().map(|t| t.span).unwrap_or(Span::dummy()),
             message: format!(
-                "expected `send`, `recv`, `close`, `wait`, `repeat N {{ ... }}`, `advance_clock`, `expect next_timeout`, `expect no_timeout`, `set_timeout`, `expect_retransmit`, `resend_flight`, `rotate_cookie_secret`, `renegotiate`, `coalesce {{ ... }}`, `atomic {{ ... }}`, `flush_fragment`, a DTLS flight step (`discard_flight`, `retransmit_flight`, `hold_flight`, `hold_retransmit`, `release_flight`, `replay_flight N`, `interleave_flight [split]`, `begin_renegotiation`, `restart`, `hvr_flood`), found {}",
+                "expected `send`, `recv`, `close`, `wait`, `repeat N {{ ... }}`, `advance_clock`, `expect next_timeout`, `expect no_timeout`, `expect peer_restarts N`, `expect silence`, `set_timeout`, `expect_retransmit`, `resend_flight`, `rotate_cookie_secret`, `renegotiate`, `coalesce {{ ... }}`, `atomic {{ ... }}`, `flush_fragment`, a DTLS flight step (`discard_flight`, `retransmit_flight`, `hold_flight`, `hold_retransmit`, `release_flight`, `replay_flight N`, `interleave_flight [split]`, `begin_renegotiation`, `restart`, `hvr_flood`), found {}",
                 t.as_ref()
                     .map(|t| describe_tok(&t.tok))
                     .unwrap_or_else(|| "end of file".into())
@@ -2536,10 +2543,33 @@ impl<'a> Parser<'a> {
                     span: start.join(kind.span),
                 })
             }
+            "peer_restarts" => {
+                let n = self.expect_int()?;
+                if !(0..=u32::MAX as i64).contains(&n.value) {
+                    return Err(ParseError {
+                        span: n.span,
+                        message: format!(
+                            "`expect peer_restarts` takes a count of 0..=4294967295, not {}",
+                            n.value
+                        ),
+                    });
+                }
+                self.expect_newline_or_rbrace()?;
+                Ok(Step::ExpectPeerRestarts {
+                    count: n.value as u32,
+                    span: start.join(n.span),
+                })
+            }
+            "silence" => {
+                self.expect_newline_or_rbrace()?;
+                Ok(Step::ExpectSilence {
+                    span: start.join(kind.span),
+                })
+            }
             other => Err(ParseError {
                 span: kind.span,
                 message: format!(
-                    "inside a flow, `expect` must be followed by `next_timeout` or `no_timeout`, found `{}`",
+                    "inside a flow, `expect` must be followed by `next_timeout`, `no_timeout`, `peer_restarts` or `silence`, found `{}`",
                     other
                 ),
             }),

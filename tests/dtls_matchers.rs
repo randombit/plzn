@@ -87,6 +87,160 @@ fn dtls_client_applies_server_hello_matchers() {
     );
 }
 
+/// The cookie exchange of RFC 6347 4.2.1, message by message.
+const SEQUENCES: &str = r#"
+plzn tls "dtls-matchers/sequences" {
+  syntax 1.2
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: COOKIE
+  }
+  peer { capabilities: [ecdhe_ecdsa, aes128_gcm_sha256] }
+  flow {
+    send ClientHello
+    recv HelloVerifyRequest { HVR }
+    send ClientHello
+    recv ServerHello { SH }
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+"#;
+
+fn sequences_case(cookie: &str, hvr: &str, sh: &str) -> String {
+    SEQUENCES
+        .replace("COOKIE", cookie)
+        .replace("HVR", hvr)
+        .replace("SH", sh)
+}
+
+#[test]
+fn dtls_client_applies_sequence_matchers() {
+    if ShimKind::Botan.binary_path().is_none() {
+        eprintln!("SKIP: botan shim not built");
+        return;
+    }
+    let right_hvr = "record_seq: 0, message_seq: 0";
+    let right_sh = "record_seq: 1, message_seq: 1";
+
+    let ok = run_case("seq-right", &sequences_case("true", right_hvr, right_sh));
+    assert!(ok.contains("[PASS]"), "right matchers should pass:\n{}", ok);
+
+    for (name, hvr, sh, failure) in [
+        (
+            "hvr-record",
+            "record_seq: 1, message_seq: 0",
+            right_sh,
+            "HelloVerifyRequest.record_seq expected 1, got 0",
+        ),
+        (
+            "hvr-message",
+            "record_seq: 0, message_seq: 1",
+            right_sh,
+            "HelloVerifyRequest.message_seq expected 1, got 0",
+        ),
+        (
+            "sh-record",
+            right_hvr,
+            "record_seq: 0, message_seq: 1",
+            "ServerHello.record_seq expected 0, got 1",
+        ),
+        (
+            "sh-message",
+            right_hvr,
+            "record_seq: 1, message_seq: 0",
+            "ServerHello.message_seq expected 0, got 1",
+        ),
+    ] {
+        let bad = run_case(name, &sequences_case("true", hvr, sh));
+        assert!(bad.contains("[FAIL]"), "{name} should fail:\n{bad}");
+        assert!(
+            bad.contains(&format!("recv matcher failed: {failure}")),
+            "{name} must name the matcher:\n{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_matched_hello_verify_request_has_to_arrive() {
+    if ShimKind::Botan.binary_path().is_none() {
+        eprintln!("SKIP: botan shim not built");
+        return;
+    }
+    // Without matchers the step puts up with a server that asks for no cookie
+    // and answers the first ClientHello with its ServerHello.
+    let tolerant = SEQUENCES
+        .replace("COOKIE", "false")
+        .replace(" { HVR }", "")
+        .replace("SH", "record_seq: 0, message_seq: 0");
+    let ok = run_case("hvr-absent", &tolerant);
+    assert!(ok.contains("[PASS]"), "a bare step should pass:\n{}", ok);
+
+    let bad = run_case(
+        "hvr-required",
+        &sequences_case("false", "message_seq: 0", "message_seq: 0"),
+    );
+    assert!(
+        bad.contains("[FAIL]"),
+        "a matcher on a HelloVerifyRequest that never came should fail:\n{bad}"
+    );
+    assert!(
+        bad.contains(
+            "recv matcher failed: HelloVerifyRequest.message expected a HelloVerifyRequest, got a ServerHello"
+        ),
+        "failure must say what arrived:\n{bad}"
+    );
+}
+
+#[test]
+fn expect_silence_sees_what_no_step_has_read() {
+    if ShimKind::Botan.binary_path().is_none() {
+        eprintln!("SKIP: botan shim not built");
+        return;
+    }
+    let case = |flow: &str| {
+        format!(
+            "plzn tls \"dtls-matchers/silence\" {{\n  syntax 1.2\n  chain: [ecdsa_p256]\n  \
+             uut server {{ versions: [dtls12] }}\n  \
+             peer {{ capabilities: [ecdhe_ecdsa, aes128_gcm_sha256] }}\n  \
+             {flow}\n  expect ok\n}}\n"
+        )
+    };
+
+    // Nothing is outstanding once the handshake is over, nor after an
+    // application data round trip.
+    let ok = run_case(
+        "silence-holds",
+        &case(
+            "flow handshake after recv Finished {\n    expect silence\n    send AppData\n    \
+             recv AppData\n    expect silence\n  }",
+        ),
+    );
+    assert!(ok.contains("[PASS]"), "silence should hold:\n{}", ok);
+
+    // The rest of the server's flight is still to be read
+    let bad = run_case(
+        "silence-broken",
+        &case(
+            "flow {\n    send ClientHello\n    recv HelloVerifyRequest\n    send ClientHello\n    \
+             recv ServerHello\n    expect silence\n  }",
+        ),
+    );
+    assert!(bad.contains("[FAIL]"), "unread records should fail:\n{bad}");
+    assert!(
+        bad.contains("expected silence, but the peer sent something no step has read"),
+        "failure must say why:\n{bad}"
+    );
+}
+
 #[test]
 fn dtls_server_applies_client_hello_matchers() {
     if ShimKind::Botan.binary_path().is_none() {

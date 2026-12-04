@@ -305,6 +305,11 @@ struct ShimConfig {
       std::optional<bool> dtls_require_cookie;
       std::optional<bool> dtls_epoch0_restart;
       std::optional<uint32_t> dtls_max_hello_verify_requests;
+      // How long a cookie stays good, in seconds (0 = it does not expire).
+      std::optional<uint32_t> dtls_cookie_lifetime_s;
+      // Whether the server put in a restarted association's place is given the
+      // ClientHello record the old server reported (unset = it is).
+      std::optional<bool> dtls_restart_handover;
 
       // The runner's `requires` block: the flow advances the DTLS retransmit
       // clock, so the library must run its timer on the shim's virtual clock.
@@ -312,6 +317,10 @@ struct ShimConfig {
       // The runner will rescale a live DTLS timer (`set_timeout`). Libraries
       // without such an API refuse the case before dialing.
       bool requires_dynamic_timeout = false;
+      // The runner will ask how often the library reported that its DTLS peer
+      // started over (`expect peer_restarts`). Libraries that do not report
+      // that refuse the case before dialing.
+      bool requires_peer_restarts = false;
       // T3: the key type of the certificate plzn's SERVER presents (`--cert`
       // name), so a client whose library cannot verify it refuses the case.
       // The key types plzn's SERVER may present (any of them); a shim client
@@ -402,8 +411,9 @@ struct ShimConfig {
  * A shim dials the runner (which is listening), writes its 8-byte ShimID, then
  * exchanges bytes. For TLS the payload is raw record bytes. For DTLS the runner
  * frames datagrams with one-byte opcodes ('P' packet, 'T' advance-clock, 'E'
- * timer assertion, 'U' timer update, 'C' control command); see DESIGN.md. This class provides the raw byte transport plus the DTLS framing
- * decode/encode shared by the shims.
+ * timer assertion, 'U' timer update, 'R' peer restart assertion, 'C' control
+ * command); see DESIGN.md. This class provides the raw byte transport plus the
+ * DTLS framing decode/encode shared by the shims.
  *
  * Adapted from Botan's bogo_shim Shim_Socket (same wire protocol).
  */
@@ -415,12 +425,13 @@ class ShimSocketError final : public std::runtime_error {
 
 /** A DTLS control event read off the framed stream. */
 enum class DtlsOpcode {
-      Packet,        // a datagram follows in `packet`
-      AdvanceClock,  // advance the retransmit clock by `nanos`
-      ExpectTimeout, // assert next timeout == `nanos` (UINT64_MAX = none)
-      UpdateTimeout, // rescale the live timeout to `millis`
-      Control,       // apply the runtime command in `command`
-      Eof,           // socket closed
+      Packet,              // a datagram follows in `packet`
+      AdvanceClock,        // advance the retransmit clock by `nanos`
+      ExpectTimeout,       // assert next timeout == `nanos` (UINT64_MAX = none)
+      UpdateTimeout,       // rescale the live timeout to `millis`
+      ExpectPeerRestarts,  // assert the peer restarts reported so far == `count`
+      Control,             // apply the runtime command in `command`
+      Eof,                 // socket closed
 };
 
 /** 'C' frame commands (the runner's `tls::dtls_transport::control`). */
@@ -436,6 +447,7 @@ struct DtlsEvent {
       uint64_t nanos = 0;           // valid when opcode == AdvanceClock
       uint32_t millis = 0;          // valid when opcode == UpdateTimeout
       uint8_t command = 0;          // valid when opcode == Control
+      uint32_t count = 0;           // valid when opcode == ExpectPeerRestarts
 };
 
 class ShimSocket final {

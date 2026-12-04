@@ -1088,6 +1088,8 @@ fn execute_step(
         Step::AdvanceClock { nanos, .. } => client.advance_clock(*nanos),
         Step::ExpectNextTimeout { nanos, .. } => client.expect_next_timeout(Some(*nanos)),
         Step::ExpectNoTimeout { .. } => client.expect_next_timeout(None),
+        Step::ExpectPeerRestarts { count, .. } => client.expect_peer_restarts(*count),
+        Step::ExpectSilence { .. } => client.expect_silence(),
         Step::SetTimeout { millis, .. } => client.set_timeout(*millis),
         Step::ExpectRetransmit { .. } => client.expect_retransmit(),
         Step::RotateCookieSecret { .. } => client.rotate_cookie_secret(),

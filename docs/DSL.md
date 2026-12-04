@@ -125,7 +125,7 @@ by the bundled shims are `botan`, `openssl`, `rustls`, `gnutls`, `wolfssl`,
 ### Syntax version
 
 The first statement of every test is `syntax MAJOR.MINOR`: the revision of
-this language the test requires. The current revision is `1.1`. Each test
+this language the test requires. The current revision is `1.2`. Each test
 carries its own declaration; there is no file-level default. Only comments
 and blank lines may precede it, and it appears once.
 
@@ -143,7 +143,10 @@ The version is two decimal integers joined by a dot, with no spaces, leading
 zeros, or patch component.
 
 Revision 1.1 added the `uut` field `max_handshake_message_size` and the
-`pad to N` modifier. A test that uses neither may keep `syntax 1.0`.
+`pad to N` modifier. Revision 1.2 added the `uut` fields
+`dtls_cookie_lifetime_s` and `dtls_restart_handover`, the flow statements
+`expect peer_restarts N` and `expect silence`, and the `message_seq` and
+`record_seq` matchers. A test that uses none of these may keep `syntax 1.0`.
 
 ### Credentials
 
@@ -209,6 +212,8 @@ Omitted options leave their defaults to the harness/shim unless stated below.
 | `mtu`, `initial_timeout_ms`, `dtls_max_retransmissions`, `dtls_max_timeout_ms`, `dtls_flight_timeout_ms` | `u32` |
 | `dtls_max_hello_verify_requests` | `u32` |
 | `dtls_require_cookie`, `dtls_epoch0_restart` | `bool` |
+| `dtls_cookie_lifetime_s` | `u32`; seconds a cookie stays good, 0 for cookies that do not expire (since 1.2) |
+| `dtls_restart_handover` | `bool` (since 1.2) |
 | `psk_identity` | String |
 | `psk_secret` | Nonempty, even-length hexadecimal string; whitespace permitted |
 | `renegotiate_after_handshake`, `hello_request_after_app_data`, `require_client_cert_on_renegotiation` | `bool` |
@@ -413,7 +418,7 @@ Frequently used typed fields include:
 | Message | Fields and checks |
 | --- | --- |
 | `ClientHello` | `legacy_version`, `random`, `legacy_session_id`, `cipher_suites` (alias `ciphers`), `legacy_compression_methods` (alias `compression_methods`), `supported_groups`, `supported_versions`, `signature_algorithms`, `has_ext`, `lacks_ext` |
-| `ServerHello` | `legacy_version`, `random`, `legacy_session_id_echo`, `cipher_suite`, `selected_version`, `key_share_group`, `has_ext`, `lacks_ext`, `extensions_exactly`, `resumed` |
+| `ServerHello` | `legacy_version`, `random`, `legacy_session_id_echo`, `cipher_suite`, `selected_version`, `key_share_group`, `has_ext`, `lacks_ext`, `extensions_exactly`, `resumed`, `message_seq`, `record_seq` |
 | `HelloRetryRequest` | `selected_version`, `cipher_suite`, `key_share_group`, `has_ext`, `lacks_ext`, `extensions_exactly` |
 | `EncryptedExtensions` | `has_ext`, `lacks_ext`, `extensions_exactly` |
 | `Certificate` | `credential` on sends; `entries`, `leaf_key`, `certificate_type`, `leaf_has_ext`, `leaf_lacks_ext` on receives |
@@ -424,7 +429,7 @@ Frequently used typed fields include:
 | `ChangeCipherSpec` | `type` |
 | `KeyUpdate` | `request_update`: `update_requested` (send default), `update_not_requested`, or an integer |
 | `NewSessionTicket` | `ticket_lifetime`, `ticket_age_add`, `ticket_nonce`, `ticket`, `has_ext`, `lacks_ext` |
-| `HelloVerifyRequest` | `legacy_version`, `cookie_len`, `cookie` |
+| `HelloVerifyRequest` | `legacy_version`, `cookie_len`, `cookie`, `message_seq`, `record_seq` |
 | `Heartbeat` | `type`, `payload`, `padding`, `payload_length`, `padding_min` |
 | `CertificateStatus` | `status_type`, `response` |
 
@@ -877,6 +882,8 @@ arguments are shown in brackets; `INDICES` means a literal list such as
 | --- | --- |
 | `advance_clock N UNIT` | Advance virtual time |
 | `expect next_timeout N UNIT`, `expect no_timeout` | Check the current timeout state |
+| `expect peer_restarts N` | Check how often the UUT has reported that its peer started over (since 1.2) |
+| `expect silence` | Check that the UUT has sent nothing that is still unread (since 1.2) |
 | `set_timeout N UNIT` | Set the harness timeout |
 | `expect_retransmit [no_ccs]`, `resend_flight` | Check or resend a flight |
 | `discard_flight`, `hold_flight`, `hold_retransmit`, `release_flight [INDICES]` | Control queued flight delivery |
@@ -897,8 +904,16 @@ numbers saved flights starting at **1**. ACK selections are `all`, `first`,
 `last`, `even`, or `odd`.
 
 These statements require DTLS and the relevant driver/shim hooks; DTLS 1.3
-ACK/epoch operations are not DTLS 1.2 operations. `expect next_timeout` and
-`expect no_timeout` are **flow steps**, unlike final test/session expectations.
+ACK/epoch operations are not DTLS 1.2 operations. `expect next_timeout`,
+`expect no_timeout`, `expect peer_restarts` and `expect silence` are **flow
+steps**, unlike final test/session expectations.
+
+`message_seq` and `record_seq` (since 1.2) are receive matchers on
+`HelloVerifyRequest` and `ServerHello` in a DTLS 1.2 test with `uut server`.
+They compare the message's `message_seq` and the sequence number, without the
+epoch, of the record that held it. `record_seq` takes a `u32`. A
+`recv HelloVerifyRequest` with any matcher fails if the server sends a
+ServerHello in its place; without one it accepts that.
 See the [DTLS guide](USAGE.md#dtls-12) for backend-specific operation details.
 
 ## Expectations and assertions

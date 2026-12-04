@@ -1594,7 +1594,8 @@ report the mixed-version tests unsupported before connecting.
 DTLS-only steps:
 
 Matchers are enforced over DTLS on every message the drivers parse: `recv
-ServerHello`, `recv HelloVerifyRequest { legacy_version, cookie_len, cookie }`, `recv
+ServerHello { message_seq, record_seq, ... }`, `recv HelloVerifyRequest {
+legacy_version, cookie_len, cookie, message_seq, record_seq }`, `recv
 Certificate { entries }`, `recv ServerKeyExchange { named_group /
 named_group, signature_scheme, psk_identity_hint }`, `recv CertificateRequest
 { has_sigalg, has_cert_type }`
@@ -1602,11 +1603,27 @@ named_group, signature_scheme, psk_identity_hint }`, `recv CertificateRequest
 has_ext, ... }` (`uut client`); matchers on other DTLS messages are a lint error rather than silently
 ignored.
 
+`message_seq` and `record_seq` (syntax 1.2, DTLS 1.2 with `uut server`) are
+about how the message arrived: its `message_seq`, and the sequence number of
+the record that held it (the record that completed it, had it come in
+fragments), without the epoch. RFC 6347 4.2.1 has a server send both its
+HelloVerifyRequest and the ServerHello that follows a cookie exchange under the
+record sequence number of the ClientHello being answered. To give a ClientHello
+a record sequence number other than its place in the handshake, lose the one
+before it: `send ClientHello`, `hold_flight`, `retransmit_flight` leaves the
+first copy undelivered and sends a second under the next number.
+
+A bare `recv HelloVerifyRequest` puts up with a server that skips the cookie
+exchange and sends its ServerHello. With a matcher in braces the
+HelloVerifyRequest has to arrive.
+
 | Step | Effect |
 |------|--------|
 | `advance_clock 1s` (also `ns`, `us`, `ms`) | advance the shim's virtual retransmit clock and wait until timeout handling completes; emitted datagrams are buffered for the next receive step |
 | `expect next_timeout 1s` | require the UUT's currently reported remaining retransmission timeout to equal the duration exactly |
 | `expect no_timeout` | require that the UUT has no retransmission timer armed |
+| `expect silence` (server role, DTLS 1.2, syntax 1.2) | require that every datagram the UUT has sent was read by a receive step, and that it answers nothing plzn has sent since. No waiting is involved: the buffered flight is sent, then a clock advance of zero, and the shim acknowledges that only after dealing with everything before it. An alert found this way is reported as the alert. Needs a shim with a virtual clock, like `advance_clock` |
+| `expect peer_restarts 1` (server role, DTLS 1.2, syntax 1.2) | require that the UUT has reported exactly this many peer restarts (RFC 6347 4.2.8) since the connection began. The buffered flight is sent first, and the shim answers once it has dealt with everything sent before, so the count is the one after the step above. Sets `requires.peer_restarts`: a shim whose library does not report restarts SKIPs |
 | `set_timeout 250ms` | rescale the UUT's live timeout schedule, preserving the current backoff level; OpenSSL and BoringSSL (Botan has no live setter API and SKIPs) |
 | `set_mtu 512` | DTLS 1.3: change the UUT's live path MTU before a retransmission |
 | `expect_retransmit` | read one datagram and require the peer's resent flight |
@@ -1684,6 +1701,25 @@ reachable through `uut`:
 | `dtls_max_hello_verify_requests` | `dtls_maximum_hello_verify_requests` | unsupported (SKIPs) |
 | `dtls_require_cookie` | `dtls_server_require_cookie_exchange` | `SSL_OP_COOKIE_EXCHANGE` (DTLS 1.3: the HelloRetryRequest cookie; the shim defaults it off there) |
 | `dtls_epoch0_restart` | `allow_dtls_epoch0_restart` | unsupported (SKIPs) |
+| `dtls_cookie_lifetime_s` (syntax 1.2) | `dtls_cookie_lifetime`, in seconds; `0` = cookies that do not expire | unsupported (SKIPs) |
+| `dtls_restart_handover` (syntax 1.2) | none: what the shim does on `Callbacks::tls_dtls_peer_restarted` | unsupported (SKIPs) |
+
+A Botan server that sees its peer start over closes and hands the application
+the record holding the ClientHello. The shim puts a new server in its place
+and gives it that record. With `dtls_restart_handover: false` it withholds the
+record, as an application may, and the client's retransmission of the
+ClientHello begins the new association instead. `expect peer_restarts N` tells
+a ClientHello that ended the association from one the old server answered
+itself, which the records alone do not show: a HelloVerifyRequest looks the
+same from either server.
+
+The time of day the Botan shim reports moves with the virtual clock, so
+`advance_clock 61 s` also ages a cookie by 61 seconds. With the other shims the
+step moves the retransmission timer only.
+
+The shim in this repository is built against Botan releases that have neither
+the callback nor the cookie lifetime, and refuses all three as unsupported. The
+shim in Botan's own tree (`src/plzn_shim`) implements them.
 
 Inside a non-anchored `flow handshake { ... }` body, `send`/`recv` of handshake
 messages configure the preset's messages (overrides and matchers); to drive

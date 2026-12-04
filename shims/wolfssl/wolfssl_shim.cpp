@@ -234,6 +234,9 @@ void preflight(const ShimConfig& cfg) {
    if(cfg.requires_virtual_clock || cfg.requires_dynamic_timeout) {
       plzn::report_unsupported("virtual_clock", "DTLS timeout controls are not wired in the wolfSSL shim yet");
    }
+   if(cfg.dtls_cookie_lifetime_s.has_value() || cfg.dtls_restart_handover.has_value() || cfg.requires_peer_restarts) {
+      plzn::report_unsupported("dtls", "cookie lifetime and peer restart controls are not wired in the wolfSSL shim");
+   }
    if(!cfg.post_handshake_auth.empty() || !cfg.half_rtt_data.empty() || cfg.key_update ||
       cfg.renegotiate_freely || cfg.renegotiate_count > 0 ||
       cfg.renegotiate_after_handshake || cfg.hello_request_after_app_data ||

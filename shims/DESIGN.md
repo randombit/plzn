@@ -139,11 +139,19 @@ Adopted from BoGo (proven, and it already solves DTLS packetisation):
      `gettimeofday` (a definition in the executable preempts libc's) and drives
      OpenSSL's timer from these frames through `DTLS_set_timer_cb`. The shim
      answers with `t` after timeout handling completes; `P` frames emitted in
-     between are buffered by the runner.
+     between are buffered by the runner. A shim reads its frames in order and
+     answers each datagram before it reads the next frame, so the runner also
+     uses a `T` of zero nanoseconds to find out that the UUT has nothing more
+     to say (the `expect silence` step).
    - `E` + `uint64be nanos` -- assert the UUT's exact next timeout; `UINT64_MAX`
      means no timer. The shim answers `e` on a match.
    - `U` + `uint32be millis` -- rescale a live timeout and answer `u`. OpenSSL
      implements this; Botan refuses configurations requiring it up front.
+   - `R` + `uint32be count` -- assert how many peer restarts (RFC 6347 4.2.8)
+     the UUT has reported on this connection (the `expect peer_restarts`
+     step). The shim answers `r` on a match. The runner sets
+     `requires.peer_restarts` for a flow that sends it, and a shim whose
+     library reports no restarts refuses that up front.
    - `X` -- the UUT exhausted its retransmission budget. The runner maps this
      to the terminal `expect timeout` outcome.
    - `C` + `uint8 command` -- a runtime control command applied between
@@ -190,7 +198,7 @@ struct is the source of truth). Top level, abbreviated:
   "server_certificate_types": [2, 0],
   "client_certificate_types": [2, 0],
   "requires": { "any_suite": [4865], "any_group": [23], "virtual_clock": false,
-                "dynamic_timeout": false,
+                "dynamic_timeout": false, "peer_restarts": false,
                 "server_key": ["ecdsa-p256", "rsa-2048"] },
   "psk": { "identity": "...", "secret_hex": "..." },
   "verify": { "peer": false, "require_client_cert": false, "fail": false },
@@ -405,6 +413,8 @@ What each library can switch, from its API. "partial" = only some values.
 | `security: {min_rsa_bits, min_dh_bits, ...}` | `minimum_*_bits`, `check_peer_key_acceptable` | `set_security_level` | fixed | later |
 | DTLS `mtu`, `initial_timeout_ms`, `require_cookie` | `dtls_default_mtu`, `dtls_initial_timeout`, `dtls_server_require_cookie_exchange` | `SSL_set_mtu` + `SSL_OP_NO_QUERY_MTU`, `DTLS_set_timer_cb`, `SSL_OP_COOKIE_EXCHANGE` | no DTLS | done in `uut` |
 | DTLS `dtls_max_retransmissions`, `dtls_max_timeout_ms` | `dtls_maximum_retransmissions`, `dtls_maximum_timeout` | the `DTLS_set_timer_cb` schedule (doubling, capped, budget-limited) on the shim's frozen clock | no DTLS | done in `uut` |
+| DTLS `dtls_cookie_lifetime_s: N` (0 = no expiry) | `dtls_cookie_lifetime`, measured on `tls_current_timestamp`, which the shim moves along with the virtual clock | cookies are the application's and have no lifetime (refused) | no DTLS | Botan's in-tree shim only (`src/plzn_shim`); the shim here refuses it until a release has the policy |
+| DTLS `dtls_restart_handover: bool`, `expect peer_restarts N` | `Callbacks::tls_dtls_peer_restarted`: the shim replaces the closed server, hands it the reported ClientHello record unless told not to, and counts the reports | no restart on an established SSL object (refused) | no DTLS | as above; `expect peer_restarts` is the `R` frame and `requires.peer_restarts` |
 | DTLS `dtls_require_cookie` (strict) | `dtls_cookie_secret` (HMAC over client identity + parameters) | cookie callbacks: HMAC-SHA256 over the ClientHello random, generation-tagged for `rotate_cookie_secret` | no DTLS | done; `rotate_cookie_secret` is a `C` control frame |
 
 Botan has ~68 overridable policy methods; the rows above are the ones with a

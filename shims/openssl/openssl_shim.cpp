@@ -1373,6 +1373,12 @@ void configure_ctx(SSL_CTX* ctx, const ShimConfig& cfg) {
          report_unsupported("dtls_flight_timeout_ms",
                             "OpenSSL does not enforce a DTLS 1.3 per-flight timeout");
       }
+      if(cfg.dtls_cookie_lifetime_s.has_value()) {
+         report_unsupported("dtls_cookie_lifetime_s", "OpenSSL leaves cookies to the application's callbacks and gives them no lifetime");
+      }
+      if(cfg.dtls_restart_handover.has_value() || cfg.requires_peer_restarts) {
+         report_unsupported("peer_restarts", "OpenSSL has no epoch-0 restart on an established SSL object");
+      }
    }
    // DTLS server: perform the cookie exchange during SSL_accept, matching the
    // Botan shim: the HelloVerifyRequest of RFC 6347 4.2.1 in DTLS 1.2, which

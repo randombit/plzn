@@ -303,6 +303,10 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             // whether the server echoed the session_id plzn's client offered
             // (RFC 5246 7.4.1.3 / RFC 5077 3.4), i.e. accepted the resumption.
             ("resumed", FieldType::Enum),
+            // Matcher-only (DTLS 1.2 client): how the message arrived -- its
+            // message_seq, and the sequence number of the record that held it.
+            ("message_seq", FieldType::U16),
+            ("record_seq", FieldType::U32),
             // Matcher-only: assert a ServerHello extension of the given IANA type
             // is present (e.g. extended_master_secret 0x0017, RFC 7627).
             ("has_ext", FieldType::U16),
@@ -422,6 +426,10 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             ("legacy_version", FieldType::U16),
             ("cookie_len", FieldType::U16),
             ("cookie", FieldType::Bytes),
+            // How the message arrived: its message_seq, and the sequence
+            // number of the record that held it.
+            ("message_seq", FieldType::U16),
+            ("record_seq", FieldType::U32),
         ],
         // CertificateRequest: TLS 1.2 / DTLS server overrides (certificate_types,
         // signature_algorithms) and client matchers for every version
