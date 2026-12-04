@@ -10,7 +10,6 @@ plzn tls "server/tls13-pq-group-over-classical-share" {
   syntax 1.0
   rfc 9846 section 4.3.8
   chain: [default]
-  skip gnutls "this build negotiates no post-quantum group"
   xfail wolfssl "TLSX_KeyShare_Choose takes any usable offered share and retries only when none is; a post-quantum group named only in supported_groups is never weighed"
   uut server {
     versions: [tls13]
@@ -34,7 +33,6 @@ plzn tls "server/tls13-pq-group-over-classical-share/several-classical-shares" {
   syntax 1.0
   rfc 9846 section 4.3.8
   chain: [default]
-  skip gnutls "this build negotiates no post-quantum group"
   xfail wolfssl "TLSX_KeyShare_Choose takes any usable offered share and retries only when none is; a post-quantum group named only in supported_groups is never weighed"
   uut server {
     versions: [tls13]
@@ -57,7 +55,6 @@ plzn tls "server/tls13-pq-group-over-classical-share/secp256r1mlkem768" {
   chain: [default]
   skip libressl "no SecP256r1MLKEM768; X25519MLKEM768 is its only post-quantum group"
   skip boringssl "no SecP256r1MLKEM768; its post-quantum groups are X25519MLKEM768 and MLKEM1024"
-  skip gnutls "this build negotiates no post-quantum group"
   xfail wolfssl "TLSX_KeyShare_Choose takes any usable offered share and retries only when none is; a post-quantum group named only in supported_groups is never weighed"
   uut server {
     versions: [tls13]
@@ -82,7 +79,6 @@ plzn tls "server/tls13-pq-group-over-classical-share/secp384r1mlkem1024" {
   skip libressl "no SecP384r1MLKEM1024; X25519MLKEM768 is its only post-quantum group"
   skip rustls "no SecP384r1MLKEM1024 (aws-lc-rs provider)"
   skip boringssl "no SecP384r1MLKEM1024; its post-quantum groups are X25519MLKEM768 and MLKEM1024"
-  skip gnutls "this build negotiates no post-quantum group"
   xfail wolfssl "TLSX_KeyShare_Choose takes any usable offered share and retries only when none is; a post-quantum group named only in supported_groups is never weighed"
   uut server {
     versions: [tls13]
@@ -107,7 +103,7 @@ plzn tls "server/tls13-pq-group-over-classical-share/mlkem768" {
   skip libressl "no pure ML-KEM groups; X25519MLKEM768 is its only post-quantum group"
   skip go "crypto/tls implements MLKEM1024 but not MLKEM768"
   skip boringssl "no MLKEM768; its post-quantum groups are X25519MLKEM768 and MLKEM1024"
-  skip gnutls "this build negotiates no post-quantum group"
+  skip gnutls "its pure ML-KEM groups carry no TLS code point; it negotiates ML-KEM only inside the hybrids"
   skip wolfssl "this build negotiates no pure ML-KEM group"
   uut server {
     versions: [tls13]
@@ -130,7 +126,7 @@ plzn tls "server/tls13-pq-group-over-classical-share/mlkem1024" {
   chain: [default]
   skip openssl "DEFAULT leaves the pure ML-KEM groups out; the shim appends them in a last group tuple, after the tuple holding the offered x25519 share"
   skip libressl "no pure ML-KEM groups; X25519MLKEM768 is its only post-quantum group"
-  skip gnutls "this build negotiates no post-quantum group"
+  skip gnutls "its pure ML-KEM groups carry no TLS code point; it negotiates ML-KEM only inside the hybrids"
   skip wolfssl "this build negotiates no pure ML-KEM group"
   uut server {
     versions: [tls13]
@@ -158,7 +154,7 @@ plzn tls "server/tls13-pq-group-over-classical-share/client-lists-classical-firs
   chain: [default]
   skip rustls "takes the client's most-preferred supported group, x25519 here, and its share; key_share does not drive the choice"
   skip libressl "takes the client's most-preferred supported group, x25519 here, and its share; key_share does not drive the choice"
-  skip gnutls "this build negotiates no post-quantum group"
+  skip gnutls "takes the client's most-preferred supported group, x25519 here, and its share; key_share does not drive the choice"
   skip wolfssl "takes any usable offered share (TLSX_KeyShare_Choose), x25519 here; the xfail on the sibling cases covers it"
   uut server {
     versions: [tls13]
