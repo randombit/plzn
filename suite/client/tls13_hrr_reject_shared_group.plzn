@@ -4,6 +4,7 @@ plzn tls "client/tls13-hrr-reject-shared-group" {
   chain: [default]
   uut client {
     versions: [tls13]
+    curves: [x25519, secp256r1]
   }
   peer { capabilities: [hrr] }
   flow handshake {

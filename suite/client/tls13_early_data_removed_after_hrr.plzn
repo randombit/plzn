@@ -4,9 +4,10 @@ plzn tls "client/tls13-early-data-removed-after-hrr" {
   chain: [default]
   uut client {
     versions: [tls13]
+    curves: [secp256r1, secp384r1]
   }
   xfail gnutls "after HelloRetryRequest sends ClientHello2 encrypted under the 0-RTT keys and offers early_data again"
-  peer { capabilities: [x25519] }
+  peer { capabilities: [secp256r1] }
 
   session initial {
     flow handshake after recv Finished {
@@ -22,7 +23,7 @@ plzn tls "client/tls13-early-data-removed-after-hrr" {
     flow {
       recv ClientHello { has_ext: pre_shared_key, has_ext: early_data }
       recv EarlyData { size: 32 }
-      send HelloRetryRequest { key_share_group: secp256r1 }
+      send HelloRetryRequest { key_share_group: secp384r1 }
       recv ClientHello { has_ext: pre_shared_key, lacks_ext: early_data }
       send ServerHello
       send EncryptedExtensions

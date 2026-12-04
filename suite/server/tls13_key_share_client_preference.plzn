@@ -2,6 +2,7 @@ plzn tls "server/tls13-key-share-client-preference" {
   syntax 1.0
   rfc 8446 section 4.2.8
   chain: [default]
+  skip boringssl "selects by its own group order (server preference by default since BoringSSL e651545da), x25519 here"
   uut server {
     versions: [tls13]
     curves: [x25519, secp256r1]

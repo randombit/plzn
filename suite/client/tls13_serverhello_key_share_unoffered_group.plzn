@@ -2,10 +2,13 @@ plzn tls "client/tls13-serverhello-key-share-unoffered-group" {
   syntax 1.0
   rfc 8446 section 4.2.8
   chain: [default]
-  uut client { versions: [tls13] }
+  uut client {
+    versions: [tls13]
+    curves: [x25519, secp256r1, secp521r1]
+  }
   flow handshake {
     send ServerHello {
-      key_share_group: secp384r1
+      key_share_group: secp521r1
     }
   }
   expect alert fatal/illegal_parameter

@@ -1,0 +1,175 @@
+# A client that supports a post-quantum group but key-shares only classical
+# (ECDHE or FFDHE) groups must not be held to the classical exchange because
+# of that prediction: draft-ietf-tls-key-share-prediction-05 section 4 says
+# "Servers SHOULD NOT use key_share to select a classical named group over a
+# post-quantum named group", and RFC 9846 4.3.8 notes that omitting a share
+# for a group does not mean the client prefers it less. The server should
+# answer with a HelloRetryRequest for the post-quantum group.
+
+plzn tls "server/tls13-pq-group-over-classical-share" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  chain: [default]
+  xfail wolfssl "TLSX_KeyShare_Choose takes any usable offered share and retries only when none is; a post-quantum group named only in supported_groups is never weighed"
+  uut server {
+    versions: [tls13]
+  }
+  peer { capabilities: [x25519mlkem768, x25519, x448, secp256r1, secp384r1, secp521r1, ffdhe2048, hrr] }
+  matrix {
+    share in [x25519, x448, secp256r1, secp384r1, secp521r1, ffdhe2048]
+  }
+  flow handshake {
+    send ClientHello { +ext key_share = [$share] }
+    recv HelloRetryRequest { key_share_group: X25519MLKEM768 }
+    recv ServerHello { key_share_group: X25519MLKEM768 }
+    send AppData
+    recv AppData
+    close
+  }
+  expect ok
+}
+
+plzn tls "server/tls13-pq-group-over-classical-share/several-classical-shares" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  chain: [default]
+  xfail wolfssl "TLSX_KeyShare_Choose takes any usable offered share and retries only when none is; a post-quantum group named only in supported_groups is never weighed"
+  uut server {
+    versions: [tls13]
+  }
+  peer { capabilities: [x25519mlkem768, x25519, secp256r1, secp384r1, ffdhe2048, hrr] }
+  flow handshake {
+    send ClientHello { +ext key_share = [x25519, secp256r1, secp384r1, ffdhe2048] }
+    recv HelloRetryRequest { key_share_group: X25519MLKEM768 }
+    recv ServerHello { key_share_group: X25519MLKEM768 }
+    send AppData
+    recv AppData
+    close
+  }
+  expect ok
+}
+
+plzn tls "server/tls13-pq-group-over-classical-share/secp256r1mlkem768" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  chain: [default]
+  skip libressl "no SecP256r1MLKEM768; X25519MLKEM768 is its only post-quantum group"
+  skip boringssl "no SecP256r1MLKEM768; its post-quantum groups are X25519MLKEM768 and MLKEM1024"
+  xfail wolfssl "TLSX_KeyShare_Choose takes any usable offered share and retries only when none is; a post-quantum group named only in supported_groups is never weighed"
+  uut server {
+    versions: [tls13]
+  }
+  peer { capabilities: [secp256r1mlkem768, secp256r1, hrr] }
+  flow handshake {
+    send ClientHello { +ext key_share = [secp256r1] }
+    recv HelloRetryRequest { key_share_group: SecP256r1MLKEM768 }
+    recv ServerHello { key_share_group: SecP256r1MLKEM768 }
+    send AppData
+    recv AppData
+    close
+  }
+  expect ok
+}
+
+plzn tls "server/tls13-pq-group-over-classical-share/secp384r1mlkem1024" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  chain: [default]
+  skip openssl "DEFAULT leaves SecP384r1MLKEM1024 out; the shim appends it in a last group tuple, after the tuple holding the offered secp384r1 share"
+  skip libressl "no SecP384r1MLKEM1024; X25519MLKEM768 is its only post-quantum group"
+  skip rustls "no SecP384r1MLKEM1024 (aws-lc-rs provider)"
+  skip boringssl "no SecP384r1MLKEM1024; its post-quantum groups are X25519MLKEM768 and MLKEM1024"
+  xfail wolfssl "TLSX_KeyShare_Choose takes any usable offered share and retries only when none is; a post-quantum group named only in supported_groups is never weighed"
+  uut server {
+    versions: [tls13]
+  }
+  peer { capabilities: [secp384r1mlkem1024, secp384r1, hrr] }
+  flow handshake {
+    send ClientHello { +ext key_share = [secp384r1] }
+    recv HelloRetryRequest { key_share_group: SecP384r1MLKEM1024 }
+    recv ServerHello { key_share_group: SecP384r1MLKEM1024 }
+    send AppData
+    recv AppData
+    close
+  }
+  expect ok
+}
+
+plzn tls "server/tls13-pq-group-over-classical-share/mlkem768" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  chain: [default]
+  skip openssl "DEFAULT leaves the pure ML-KEM groups out; the shim appends them in a last group tuple, after the tuple holding the offered x25519 share"
+  skip libressl "no pure ML-KEM groups; X25519MLKEM768 is its only post-quantum group"
+  skip go "crypto/tls implements MLKEM1024 but not MLKEM768"
+  skip boringssl "no MLKEM768; its post-quantum groups are X25519MLKEM768 and MLKEM1024"
+  skip gnutls "its pure ML-KEM groups carry no TLS code point; it negotiates ML-KEM only inside the hybrids"
+  skip wolfssl "this build negotiates no pure ML-KEM group"
+  uut server {
+    versions: [tls13]
+  }
+  peer { capabilities: [mlkem768, x25519, hrr] }
+  flow handshake {
+    send ClientHello { +ext key_share = [x25519] }
+    recv HelloRetryRequest { key_share_group: MLKEM768 }
+    recv ServerHello { key_share_group: MLKEM768 }
+    send AppData
+    recv AppData
+    close
+  }
+  expect ok
+}
+
+plzn tls "server/tls13-pq-group-over-classical-share/mlkem1024" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  chain: [default]
+  skip openssl "DEFAULT leaves the pure ML-KEM groups out; the shim appends them in a last group tuple, after the tuple holding the offered x25519 share"
+  skip libressl "no pure ML-KEM groups; X25519MLKEM768 is its only post-quantum group"
+  skip gnutls "its pure ML-KEM groups carry no TLS code point; it negotiates ML-KEM only inside the hybrids"
+  skip wolfssl "this build negotiates no pure ML-KEM group"
+  uut server {
+    versions: [tls13]
+  }
+  peer { capabilities: [mlkem1024, x25519, hrr] }
+  flow handshake {
+    send ClientHello { +ext key_share = [x25519] }
+    recv HelloRetryRequest { key_share_group: MLKEM1024 }
+    recv ServerHello { key_share_group: MLKEM1024 }
+    send AppData
+    recv AppData
+    close
+  }
+  expect ok
+}
+
+# The client lists the classical group first in supported_groups. Choosing it
+# then follows the client's stated preference rather than its key_share, which
+# the draft permits; a server that ranks post-quantum groups above classical
+# ones still retries. The capability order (PQ first) is what the Go and
+# BoringSSL shims enable as the server's group preference.
+plzn tls "server/tls13-pq-group-over-classical-share/client-lists-classical-first" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  chain: [default]
+  skip rustls "takes the client's most-preferred supported group, x25519 here, and its share; key_share does not drive the choice"
+  skip libressl "takes the client's most-preferred supported group, x25519 here, and its share; key_share does not drive the choice"
+  skip gnutls "takes the client's most-preferred supported group, x25519 here, and its share; key_share does not drive the choice"
+  skip wolfssl "takes any usable offered share (TLSX_KeyShare_Choose), x25519 here; the xfail on the sibling cases covers it"
+  uut server {
+    versions: [tls13]
+  }
+  peer { capabilities: [x25519mlkem768, x25519, hrr] }
+  flow handshake {
+    send ClientHello {
+      +ext supported_groups = [x25519, x25519mlkem768]
+      +ext key_share = [x25519]
+    }
+    recv HelloRetryRequest { key_share_group: X25519MLKEM768 }
+    recv ServerHello { key_share_group: X25519MLKEM768 }
+    send AppData
+    recv AppData
+    close
+  }
+  expect ok
+}

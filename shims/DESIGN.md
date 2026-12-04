@@ -332,7 +332,11 @@ Two rules, in tension, decide what a shim does with its library:
   drops to security level 0 only when a NULL or CCM_8 suite is in play, so
   the level's other effects stay out of unrelated tests). GnuTLS starts from
   `NORMAL`, but selectively admits the SHA-256 or SHA-384 record MAC when a
-  test requires one of the TLS 1.2 CBC suites that `NORMAL` excludes. With `uut client|server {
+  test requires one of the TLS 1.2 CBC suites that `NORMAL` excludes. `NORMAL` also omits
+  the ML-KEM hybrids of a leancrypto build, so without `uut { curves }` the GnuTLS shim adds
+  X25519-, SECP256R1- and SECP384R1-MLKEM; GnuTLS ranks enabled hybrids ahead of
+  every EC/FFDHE group wherever they are listed, so its client then key-shares
+  X25519-MLKEM768 and P-256 (its pure ML-KEM groups have no TLS code point). With `uut client|server {
   cipher_suites }` the list is exactly the configured ids the build can run. No `.plzn` file needs a `skip` line for
   a capability gap any more; `skip <backend> "why"` is reserved for genuine
   behavioural differences and its reason is printed in the skip log.

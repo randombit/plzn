@@ -199,9 +199,19 @@ std::string group_priority(uint16_t id) {
       case 258: return "GROUP-FFDHE4096";
       case 259: return "GROUP-FFDHE6144";
       case 260: return "GROUP-FFDHE8192";
+      // ML-KEM hybrids (GnuTLS built with leancrypto). Pure MLKEM768/1024
+      // exist in GnuTLS but carry no TLS code point, so they stay unmapped.
+      case 0x11eb: return "GROUP-SECP256R1-MLKEM768";
+      case 0x11ec: return "GROUP-X25519-MLKEM768";
+      case 0x11ed: return "GROUP-SECP384R1-MLKEM1024";
       default: return {};
    }
 }
+
+bool group_supported(uint16_t id);
+
+// Groups this build implements that NORMAL leaves out: the ML-KEM hybrids.
+constexpr uint16_t EXTRA_GROUPS_AFTER_NORMAL[] = {0x11ec, 0x11eb, 0x11ed};
 
 std::string signature_priority(uint16_t id) {
    switch(id) {
@@ -335,6 +345,14 @@ std::string priority_for(const ShimConfig& cfg) {
          const auto group = group_priority(id);
          if(!group.empty()) {
             priority += ":+" + group;
+         }
+      }
+   } else {
+      // Expose every group the build has: NORMAL plus the ML-KEM hybrids it
+      // omits, appended so the client's top-two key shares stay classical.
+      for(const uint16_t id : EXTRA_GROUPS_AFTER_NORMAL) {
+         if(group_supported(id)) {
+            priority += ":+" + group_priority(id);
          }
       }
    }
