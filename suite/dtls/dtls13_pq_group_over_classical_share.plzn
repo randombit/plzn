@@ -1,0 +1,81 @@
+# DTLS 1.3 counterpart of server/tls13-pq-group-over-classical-share: a client
+# that supports a post-quantum group but key-shares only classical groups
+# should get a HelloRetryRequest for the post-quantum group
+# (draft-ietf-tls-key-share-prediction-05 section 4: "Servers SHOULD NOT use
+# key_share to select a classical named group over a post-quantum named
+# group"; RFC 9147 5 carries the TLS 1.3 key_share rules over unchanged).
+
+plzn tls "dtls13/server-pq-group-over-classical-share" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  rfc 9147 section 5.7
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [x25519mlkem768, x25519, secp256r1, secp384r1, hrr] }
+  matrix {
+    share in [x25519, secp256r1, secp384r1]
+  }
+  flow handshake {
+    send ClientHello { +ext key_share = [$share] }
+    recv HelloRetryRequest { key_share_group: X25519MLKEM768 }
+    recv ServerHello { key_share_group: X25519MLKEM768 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/server-pq-group-over-classical-share/several-classical-shares" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  rfc 9147 section 5.7
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [x25519mlkem768, x25519, secp256r1, secp384r1, hrr] }
+  flow handshake {
+    send ClientHello { +ext key_share = [x25519, secp256r1, secp384r1] }
+    recv HelloRetryRequest { key_share_group: X25519MLKEM768 }
+    recv ServerHello { key_share_group: X25519MLKEM768 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/server-pq-group-over-classical-share/mlkem1024" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  rfc 9147 section 5.7
+  chain: [default]
+  skip openssl "DEFAULT leaves the pure ML-KEM groups out; the shim appends them in a last group tuple, after the tuple holding the offered x25519 share"
+  uut server { versions: [dtls13] }
+  peer { capabilities: [mlkem1024, x25519, hrr] }
+  flow handshake {
+    send ClientHello { +ext key_share = [x25519] }
+    recv HelloRetryRequest { key_share_group: MLKEM1024 }
+    recv ServerHello { key_share_group: MLKEM1024 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/server-pq-group-over-classical-share/client-lists-classical-first" {
+  syntax 1.0
+  rfc 9846 section 4.3.8
+  rfc 9147 section 5.7
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [x25519mlkem768, x25519, hrr] }
+  flow handshake {
+    send ClientHello {
+      +ext supported_groups = [x25519, x25519mlkem768]
+      +ext key_share = [x25519]
+    }
+    recv HelloRetryRequest { key_share_group: X25519MLKEM768 }
+    recv ServerHello { key_share_group: X25519MLKEM768 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
