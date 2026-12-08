@@ -72,6 +72,29 @@ plzn tls "dtls12/stray-record-to-client/far-future-sequence-number" {
   xfail libressl "a silently discarded bad-MAC record leaves an error queued, so SSL_read reports SSL_ERROR_SSL"
 }
 
+plzn tls "dtls12/stray-record-to-client/sequence-number-of-the-next-record" {
+  syntax 1.0
+  rfc 6347 section 4.1.2.6
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [dtls12]
+  }
+  flow handshake {
+    # plzn's Finished was record 0 of epoch 1, so these two are records 1 and
+    # 2. The first one's header is changed to say 2 (1 xor 3) after sealing,
+    # so it fails authentication under the number of the genuine record behind
+    # it. The window is updated only after a successful MAC check: a client
+    # that marked 2 as seen would drop the genuine record as a replay.
+    send AppData { reply: none } @ xor[record.sequence_number, 5] = 0x03
+    wait 50ms
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  xfail libressl "a silently discarded bad-MAC record leaves an error queued, so SSL_read reports SSL_ERROR_SSL"
+}
+
 plzn tls "dtls12/stray-record-to-client/record-version-dtls10" {
   syntax 1.0
   rfc 6347 section 4.1
