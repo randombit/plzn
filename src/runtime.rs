@@ -1005,7 +1005,15 @@ fn execute_step(
             }
             Ok(())
         }
-        Step::RecvAppData { size, .. } => {
+        Step::RecvAppData {
+            size,
+            record_length,
+            ..
+        } => {
+            if record_length.is_some() {
+                // Only the records this step reads count.
+                client.take_app_data_record_lengths();
+            }
             let want = (*size).or(expected_replies.pop_front());
             if let Some(want) = want {
                 read_exact_app_data(client, want, app_buffer)?;
@@ -1016,6 +1024,21 @@ fn execute_step(
                 app_buffer.clear();
             } else {
                 app_buffer.clear();
+            }
+            if let Some(want) = record_length {
+                let read = client.take_app_data_record_lengths().unwrap_or_default();
+                if read != [*want] {
+                    return Err(TlsError::MatcherFailed {
+                        message: "AppData",
+                        field: "record_length".into(),
+                        expected: format!("one record of length {want}"),
+                        observed: match read.as_slice() {
+                            [] => "no record read by this step".into(),
+                            [one] => format!("one record of length {one}"),
+                            many => format!("{} records, of lengths {many:?}", many.len()),
+                        },
+                    });
+                }
             }
             Ok(())
         }

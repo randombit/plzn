@@ -1951,6 +1951,9 @@ impl TlsEndpoint for Tls12Server {
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
     }
+    fn take_app_data_record_lengths(&mut self) -> Option<Vec<usize>> {
+        Some(self.records.take_app_data_record_lengths())
+    }
     fn configure_message(&mut self, config: &crate::ir::MessageConfig) -> Result<(), TlsError> {
         config.apply(
             &mut self.cfg.send_overrides,

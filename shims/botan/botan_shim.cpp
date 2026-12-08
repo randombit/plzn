@@ -411,6 +411,16 @@ class Shim_Policy final : public Botan::TLS::Policy {
          return Botan::TLS::Policy::session_ticket_lifetime();
       }
 
+      // `uut { minimum_record_size: N }`: TLS 1.3 records are padded until
+      // content, content type and padding come to N bytes (RFC 8446 5.4).
+      size_t record_padding_bytes(size_t plaintext_bytes) const override {
+         if(m_cfg.minimum_record_size.has_value()) {
+            const size_t minimum = *m_cfg.minimum_record_size;
+            return plaintext_bytes < minimum ? minimum - plaintext_bytes : 0;
+         }
+         return Botan::TLS::Policy::record_padding_bytes(plaintext_bytes);
+      }
+
       // `uut { use_ecc_point_compression: true }`: TLS 1.2 only; TLS 1.3 has
       // no compressed points and ignores it.
       bool use_ecc_point_compression() const override {
@@ -1328,7 +1338,7 @@ int main(int argc, char* argv[]) {
    for(int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable","uut.max_useless_records","uut.session_ticket_lifetime","uut.status_request","uut.psk_identity_hint","uut.dtls_max_retransmissions","uut.verify_prefs","uut.write_after_peer_close","uut.use_ecc_point_compression"]})"
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable","uut.max_useless_records","uut.session_ticket_lifetime","uut.status_request","uut.psk_identity_hint","uut.dtls_max_retransmissions","uut.verify_prefs","uut.write_after_peer_close","uut.use_ecc_point_compression","uut.minimum_record_size"]})"
                    << std::endl;
          return 0;
       } else if(a == "-config" && i + 1 < argc) {

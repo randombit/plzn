@@ -404,6 +404,13 @@ pub trait TlsEndpoint {
     fn app_data_records_received(&self) -> Option<u32> {
         None
     }
+
+    /// The length fields of the application-data records read since the last
+    /// call -- `recv AppData { record_length: N }`. `None` where the endpoint
+    /// does not keep them (the DTLS drivers).
+    fn take_app_data_record_lengths(&mut self) -> Option<Vec<usize>> {
+        None
+    }
 }
 
 impl TlsEndpoint for Tls12Client {
@@ -426,6 +433,9 @@ impl TlsEndpoint for Tls12Client {
     }
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
+    }
+    fn take_app_data_record_lengths(&mut self) -> Option<Vec<usize>> {
+        Some(self.records.take_app_data_record_lengths())
     }
     fn do_handshake(&mut self) -> Result<(), TlsError> {
         Tls12Client::do_handshake(self)
@@ -714,6 +724,9 @@ impl TlsEndpoint for Tls13Client {
     }
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
+    }
+    fn take_app_data_record_lengths(&mut self) -> Option<Vec<usize>> {
+        Some(self.records.take_app_data_record_lengths())
     }
     fn captures(&self) -> Vec<(String, Vec<u8>)> {
         self.captures.clone()

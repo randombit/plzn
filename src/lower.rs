@@ -1815,13 +1815,38 @@ fn lower_with_binding(
                 if msg_name == "AppData" {
                     // T1: `recv AppData { size: N }` -- the record's plaintext length.
                     let mut size: Option<usize> = None;
+                    let mut record_length: Option<usize> = None;
                     let mut bad = false;
                     for m in matchers {
+                        // `record_length: N` -- the length field of the one
+                        // record the step reads. The DTLS drivers do not keep it.
+                        if m.field.name == "record_length" {
+                            match extract_int(&m.value, binding, m.span) {
+                                Ok(n)
+                                    if protocol == ir::Protocol::Tls
+                                        && (0..=65535).contains(&n) =>
+                                {
+                                    record_length = Some(n as usize)
+                                }
+                                Ok(_) | Err(_) => {
+                                    errors.push(LowerError {
+                                        span: m.span,
+                                        message: if protocol == ir::Protocol::Tls {
+                                            "`record_length` takes a length of 0 to 65535".into()
+                                        } else {
+                                            "the `record_length` matcher needs a TLS test".into()
+                                        },
+                                    });
+                                    bad = true;
+                                }
+                            }
+                            continue;
+                        }
                         if m.field.name != "size" {
                             errors.push(LowerError {
                                 span: m.field.span,
                                 message: format!(
-                                    "AppData takes only a `size` matcher, not `{}`",
+                                    "AppData takes only `size` and `record_length` matchers, not `{}`",
                                     m.field.name
                                 ),
                             });
@@ -1849,7 +1874,11 @@ fn lower_with_binding(
                     if bad {
                         continue;
                     }
-                    steps.push(Step::RecvAppData { size, span: *span });
+                    steps.push(Step::RecvAppData {
+                        size,
+                        record_length,
+                        span: *span,
+                    });
                     continue;
                 }
                 if msg_name == "Exporter" {

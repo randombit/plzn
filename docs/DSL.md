@@ -154,9 +154,10 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `pack_replayed_flight N`, `message_seq` on a DTLS 1.2 `send ClientHello`,
 `recv HelloRequest` in DTLS 1.2, `restart resume`, the `uut` fields
 `max_useless_records`, `session_ticket_lifetime`, `status_request`,
-`psk_identity_hint`, `write_after_peer_close` and
-`use_ecc_point_compression`, and the value `none` for `verify_prefs` and
-`dtls_max_retransmissions`. A test that uses none of these may keep
+`psk_identity_hint`, `write_after_peer_close`,
+`use_ecc_point_compression` and `minimum_record_size`, the matcher
+`record_length` on `recv AppData`, and the value `none` for `verify_prefs`
+and `dtls_max_retransmissions`. A test that uses none of these may keep
 `syntax 1.0`.
 
 ### Credentials
@@ -539,6 +540,7 @@ an `extensions` field accepts every edit in every protocol.
 send AppData { size: N, reply: M }
 send AppData { size: N, reply: none }
 recv AppData { size: N }
+recv AppData { size: N, record_length: L }
 send EarlyData { size: N }
 recv EarlyData { size: N }
 recv Exporter { label: "label", context: "context", length: N }

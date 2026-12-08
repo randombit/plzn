@@ -398,6 +398,7 @@ struct ShimConfig {
       // many one-byte application records, then close.
       std::optional<uint32_t> write_after_peer_close;
       std::optional<bool> use_ecc_point_compression;    // prefer compressed EC points (TLS 1.2)
+      std::optional<uint32_t> minimum_record_size;      // pad TLS 1.3 records up to this many bytes
       std::optional<std::string> extended_master_secret;  // "require" | "allow" | "off"
       std::optional<bool> encrypt_then_mac;
       std::optional<bool> middlebox_compat;

@@ -203,12 +203,13 @@ void test_config_full() {
    const ShimConfig no_limit = ShimConfig::from_json(JsonValue::parse(R"({
       "role": "server",
       "runner": { "host": "127.0.0.1", "port": 4433 },
-      "uut": { "max_useless_records": "none", "write_after_peer_close": 5, "use_ecc_point_compression": true }
+      "uut": { "max_useless_records": "none", "write_after_peer_close": 5, "use_ecc_point_compression": true, "minimum_record_size": 2048 }
    })"));
    check(no_limit.write_after_peer_close == 5u && !c.write_after_peer_close.has_value(),
          "uut.write_after_peer_close");
    check(no_limit.use_ecc_point_compression == true && !c.use_ecc_point_compression.has_value(),
          "uut.use_ecc_point_compression");
+   check(no_limit.minimum_record_size == 2048u && !c.minimum_record_size.has_value(), "uut.minimum_record_size");
    check(no_limit.max_useless_records_none && !no_limit.max_useless_records.has_value(),
          "uut.max_useless_records none");
    check(!no_limit.session_ticket_lifetime.has_value() && !no_limit.status_request.has_value() &&

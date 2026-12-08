@@ -400,6 +400,9 @@ pub struct RecordLayer {
     // Application-data records read so far (after decryption; the inner type
     // on TLS 1.3), for `assert app_data_records == N`.
     app_data_records_read: u32,
+    /// The length field of each TLS application-data record read since the
+    /// last `take_app_data_record_lengths`.
+    app_data_record_lengths: Vec<usize>,
     /// The version field of each TLS handshake record read since the last
     /// `take_handshake_record_versions`.
     handshake_record_versions: Vec<u16>,
@@ -471,6 +474,7 @@ impl RecordLayer {
             held_defers_keys: false,
             explicit_nonces: Vec::new(),
             app_data_records_read: 0,
+            app_data_record_lengths: Vec::new(),
             handshake_record_versions: Vec::new(),
             tls13_ccs_allowed: false,
             tls13_ccs_seen: 0,
@@ -829,6 +833,14 @@ impl RecordLayer {
     /// Application-data records read so far (`assert app_data_records == N`).
     pub fn app_data_records_read(&self) -> u32 {
         self.app_data_records_read
+    }
+
+    /// The length fields of the TLS application-data records read since the
+    /// last call, in order (`recv AppData { record_length: N }`): what the
+    /// record header says, so the protected length where records are
+    /// protected.
+    pub fn take_app_data_record_lengths(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.app_data_record_lengths)
     }
 
     /// The header versions of the TLS handshake records read since the last
@@ -1617,6 +1629,7 @@ impl RecordLayer {
             }
             if real_ct == CONTENT_TYPE_APP_DATA {
                 self.app_data_records_read = self.app_data_records_read.saturating_add(1);
+                self.app_data_record_lengths.push(header.length as usize);
             }
             return Ok((real_ct, plaintext));
         }

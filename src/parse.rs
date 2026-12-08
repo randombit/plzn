@@ -1688,7 +1688,8 @@ impl<'a> Parser<'a> {
                              half_rtt_data, ocsp_stapling, post_handshake_auth, \
                              hello_request_after_app_data, require_client_cert_on_renegotiation, \
                              max_useless_records, session_ticket_lifetime, status_request, \
-                             psk_identity_hint, write_after_peer_close, use_ecc_point_compression",
+                             psk_identity_hint, write_after_peer_close, use_ecc_point_compression, \
+                             minimum_record_size",
                             other
                         ),
                     });

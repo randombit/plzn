@@ -2382,6 +2382,9 @@ pub enum Step {
     /// of exactly N plaintext bytes (tlsfuzzer's ExpectApplicationData(size)).
     RecvAppData {
         size: Option<usize>,
+        /// `record_length: N`: the step reads exactly one application-data
+        /// record, and the length field of its header is N.
+        record_length: Option<usize>,
         span: Span,
     },
     /// Compare RFC 5705 / RFC 8446 exported keying material with the value

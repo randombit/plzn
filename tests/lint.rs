@@ -5430,6 +5430,52 @@ fn client_hello_message_seq_override_is_dtls12_and_explicit() {
     );
 }
 
+/// `recv AppData { record_length: N }` reads TLS record headers, and the
+/// `minimum_record_size` knob is carried like the other feature-gated ones.
+#[test]
+fn app_data_record_length_matcher_is_tls_only() {
+    let case = |version: &str, matcher: &str| {
+        format!(
+            "plzn tls \"matcher/record-length\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [{version}]\n    minimum_record_size: 2048\n  }}\n  \
+             flow handshake {{\n    send AppData {{ size: 32, reply: 32 }}\n    \
+             recv AppData {{ size: 32, {matcher} }}\n  }}\n  expect ok\n}}\n"
+        )
+    };
+    let source = case("tls13", "record_length: 2064");
+    lint_ok(&source);
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert!(programs[0].steps.iter().any(|step| matches!(
+        step,
+        plzn::ir::Step::RecvAppData {
+            size: Some(32),
+            record_length: Some(2064),
+            ..
+        }
+    )));
+    assert_eq!(
+        programs[0].uut.as_ref().unwrap().knobs,
+        vec![(
+            "minimum_record_size".to_string(),
+            plzn::schema::KnobValue::Count(2048)
+        )]
+    );
+    lint_ok(&case("tls12", "record_length: 56"));
+    let dtls = lint_err(&case("dtls12", "record_length: 56"));
+    assert!(
+        dtls.contains("the `record_length` matcher needs a TLS test"),
+        "{dtls}"
+    );
+    let range = lint_err(&case("tls13", "record_length: 70000"));
+    assert!(
+        range.contains("`record_length` takes a length of 0 to 65535"),
+        "{range}"
+    );
+    let unknown = lint_err(&case("tls13", "padding: 4"));
+    assert!(unknown.contains("padding"), "{unknown}");
+}
+
 /// `restart resume` is one step of two words.
 #[test]
 fn restart_may_resume() {

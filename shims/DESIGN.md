@@ -252,6 +252,7 @@ what the older top-level fields (`records_per_traffic_key`,
 | `verify_prefs` | `"none"` | no signature scheme is acceptable (a list goes in `verify_prefs`) |
 | `write_after_peer_close` | count | TLS 1.3: after the peer's close_notify keep the write side open, write this many one-byte application records, then close |
 | `use_ecc_point_compression` | boolean | TLS 1.2: prefer compressed EC points |
+| `minimum_record_size` | count | TLS 1.3: pad each protected record until content, content type and padding come to this many bytes |
 
 `connection_configs` is sent when a session of the test has a `uut` block of
 its own, and only to a shim that lists the `connection_configs` feature. It

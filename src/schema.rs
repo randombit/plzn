@@ -470,7 +470,12 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
         ],
         "KeyUpdate" => &[("request_update", FieldType::Enum)],
         // `send AppData { size: N, reply: M }` and `recv AppData { size: N }`.
-        "AppData" => &[("size", FieldType::U32), ("reply", FieldType::U32)],
+        "AppData" => &[
+            ("size", FieldType::U32),
+            ("reply", FieldType::U32),
+            // Matcher-only (TLS): the length field of the one record read.
+            ("record_length", FieldType::U32),
+        ],
         "Exporter" => &[
             ("label", FieldType::Bytes),
             ("context", FieldType::Bytes),
@@ -1706,6 +1711,7 @@ pub const UUT_FEATURE_KNOBS: &[(&str, KnobKind)] = &[
     ("verify_prefs", KnobKind::NoneOnly),
     ("write_after_peer_close", KnobKind::Count),
     ("use_ecc_point_compression", KnobKind::Bool),
+    ("minimum_record_size", KnobKind::Count),
 ];
 
 pub fn uut_feature_knob(name: &str) -> Option<KnobKind> {
