@@ -152,7 +152,7 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `recv ServerHello`, the `record_version` matcher on `recv ClientHello`,
 `unavailable: true` on `recv Exporter`, the DTLS step
 `pack_replayed_flight N`, `message_seq` on a DTLS 1.2 `send ClientHello`,
-the `uut` fields
+`recv HelloRequest` in DTLS 1.2, the `uut` fields
 `max_useless_records`, `session_ticket_lifetime`, `status_request`,
 `psk_identity_hint`, `write_after_peer_close` and
 `use_ecc_point_compression`, and the value `none` for `verify_prefs` and

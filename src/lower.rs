@@ -1970,6 +1970,7 @@ fn lower_with_binding(
                             | MessageKind::ServerKeyExchange
                             | MessageKind::CertificateRequest
                             | MessageKind::CertificateStatus
+                            | MessageKind::HelloRequest
                     )
                 {
                     errors.push(LowerError {
@@ -1977,8 +1978,9 @@ fn lower_with_binding(
                         message: format!(
                             "`recv {} {{ ... }}` matchers are not applied by the DTLS 1.2 drivers; \
                              DTLS 1.2 supports matchers on ServerHello, HelloVerifyRequest, \
-                             Certificate, ServerKeyExchange, CertificateRequest and \
-                             CertificateStatus (uut server) and ClientHello (uut client)",
+                             Certificate, ServerKeyExchange, CertificateRequest, \
+                             CertificateStatus and HelloRequest (uut server) and ClientHello \
+                             (uut client)",
                             msg_name
                         ),
                     });

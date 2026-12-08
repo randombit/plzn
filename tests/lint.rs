@@ -5430,6 +5430,27 @@ fn client_hello_message_seq_override_is_dtls12_and_explicit() {
     );
 }
 
+/// `recv HelloRequest` in DTLS 1.2 takes the two matchers on how a message
+/// arrived, and nothing else.
+#[test]
+fn dtls12_hello_request_takes_sequence_matchers() {
+    let case = |matcher: &str| {
+        format!(
+            "plzn tls \"dtls/hello-request\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [dtls12]\n    hello_request_after_app_data: true\n  }}\n  \
+             flow handshake {{\n    send AppData\n    recv AppData\n    \
+             recv HelloRequest{matcher}\n  }}\n  expect ok\n}}\n"
+        )
+    };
+    lint_ok(&case(""));
+    lint_ok(&case(" { message_seq: 0, record_seq: 2 }"));
+    let unknown = lint_err(&case(" { cookie_len: 0 }"));
+    assert!(
+        unknown.contains("`cookie_len` is not a known field of `HelloRequest`"),
+        "{unknown}"
+    );
+}
+
 /// Feature-gated `uut` knobs: parsed by kind, carried to the shim in its `uut`
 /// object, and a session's value replaces the test's.
 #[test]

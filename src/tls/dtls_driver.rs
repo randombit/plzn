@@ -270,6 +270,9 @@ pub struct DtlsClient {
     // Renegotiation (RFC 5746): true while running a second handshake. The
     // previous handshake's Finished verify_data binds the renegotiation_info.
     renegotiating: bool,
+    /// The server asked for the next handshake with a HelloRequest, which is
+    /// that handshake's message 0 (RFC 6347 4.2.2): its ServerHello is 1.
+    hello_request_seen: bool,
     last_client_verify_data: Vec<u8>,
     last_server_verify_data: Vec<u8>,
 
@@ -366,6 +369,7 @@ impl DtlsClient {
             reneg_keys: None,
             negotiated_suite: 0,
             renegotiating: false,
+            hello_request_seen: false,
             last_client_verify_data: Vec::new(),
             last_server_verify_data: Vec::new(),
             session_ticket: cfg.session_ticket,
@@ -435,8 +439,10 @@ impl DtlsClient {
         self.hello_template = None;
         self.hvr_cookie = None;
         self.stashed_server_hello = None;
-        // Inbound message_seq also restarts at 0.
-        self.reassembler = Reassembler::new();
+        // Inbound message_seq also restarts at 0, and a HelloRequest that
+        // asked for this handshake was its message 0.
+        let server_first = u16::from(std::mem::take(&mut self.hello_request_seen));
+        self.reassembler = Reassembler::with_next_seq(server_first);
         self.pending_handshakes.clear();
         self.pending_records.clear();
         self.reneg_keys = None;
@@ -1696,6 +1702,37 @@ impl DtlsClient {
         Ok(true)
     }
 
+    /// `recv HelloRequest` (RFC 5246 7.4.1.1): the server asks for a
+    /// renegotiation. It is the first message of the server's next handshake,
+    /// so it is numbered 0 and the ServerHello after it 1 (RFC 6347 4.2.2).
+    /// It is in no handshake hash.
+    fn recv_hello_request(&mut self) -> Result<(), TlsError> {
+        use crate::tls::codec::HS_HELLO_REQUEST;
+        self.flush()?;
+        self.reassembler = Reassembler::new();
+        self.pending_handshakes.clear();
+        let msg = self.recv_message(&[HS_HELLO_REQUEST])?;
+        let record_seq = self.last_message_record_seq;
+        if !msg.body.is_empty() {
+            return Err(TlsError::MatcherFailed {
+                message: "HelloRequest",
+                field: "body".into(),
+                expected: "empty".into(),
+                observed: format!("{} bytes", msg.body.len()),
+            });
+        }
+        for m in self.matchers_for(MessageKind::HelloRequest) {
+            if !Self::match_sequence_field("HelloRequest", &m, msg.message_seq, record_seq)? {
+                return Err(TlsError::UnknownFieldOverride {
+                    message: "HelloRequest",
+                    field: m.field.clone(),
+                });
+            }
+        }
+        self.hello_request_seen = true;
+        Ok(())
+    }
+
     /// A `recv HelloVerifyRequest { ... }` that says what the message is to
     /// look like does not pass on a server that sent none.
     fn require_hvr_if_matched(&self) -> Result<(), TlsError> {
@@ -2857,6 +2894,7 @@ impl TlsEndpoint for DtlsClient {
             Recv(MessageKind::ChangeCipherSpec) => self.recv_change_cipher_spec(),
             Recv(MessageKind::Finished) => self.recv_finished(),
             Recv(MessageKind::NewSessionTicket) => self.recv_new_session_ticket(),
+            Recv(MessageKind::HelloRequest) => self.recv_hello_request(),
             other => Err(TlsError::Dtls(format!(
                 "unsupported DTLS step: {:?}",
                 other

@@ -432,6 +432,12 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             // (ECDHE point or DHE Ys), for `key_share: capture $ks`.
             ("key_share", FieldType::Bytes),
         ],
+        // Matcher-only (DTLS 1.2 client): how the message arrived. RFC 6347
+        // 4.2.2 has a HelloRequest numbered 0.
+        "HelloRequest" => &[
+            ("message_seq", FieldType::U16),
+            ("record_seq", FieldType::U32),
+        ],
         // Matcher-only (DTLS client): the cookie's length / exact value.
         "HelloVerifyRequest" => &[
             ("legacy_version", FieldType::U16),

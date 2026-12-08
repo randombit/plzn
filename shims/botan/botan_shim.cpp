@@ -1219,6 +1219,17 @@ void run_tls_connection(const ShimConfig& cfg,
             renegotiated = true;
             chan->renegotiate();
          }
+         // `uut { hello_request_after_app_data }`: the DTLS server, like the
+         // TLS one, asks for a renegotiation once application data has come
+         // in (HelloRequest, RFC 5246 7.4.1.1).
+         if(cfg.is_server() && cfg.hello_request_after_app_data && !renegotiated && callbacks->handshake_complete() &&
+            callbacks->app_bytes_received() > 0 && chan->is_active()) {
+            renegotiated = true;
+            if(cfg.require_client_cert_on_renegotiation) {
+               policy->reneg_client_cert = true;
+            }
+            chan->renegotiate(true);
+         }
          if(callbacks->got_close() || chan->is_closed()) {
             break;
          }
