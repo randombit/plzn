@@ -2486,6 +2486,18 @@ impl TlsEndpoint for DtlsServer {
                 })?;
                 self.send_flight(&dg)
             }
+            DtlsOp::PackReplayedFlight(n) => {
+                let earlier = self.flight_history.get(n - 1).ok_or_else(|| {
+                    TlsError::Dtls(format!(
+                        "pack_replayed_flight {}: only {} flights sent",
+                        n,
+                        self.flight_history.len()
+                    ))
+                })?;
+                self.outgoing =
+                    crate::tls::dtls_driver::pack_replayed_flight(&self.outgoing, earlier)?;
+                Ok(())
+            }
             DtlsOp::MapRecordSequences(map) => {
                 self.flush()?;
                 self.record_sequence_map = *map;

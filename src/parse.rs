@@ -2366,6 +2366,22 @@ impl<'a> Parser<'a> {
                 span: start.join(n.span),
             });
         }
+        if self.at_ident("pack_replayed_flight") {
+            let start = self.peek().unwrap().span;
+            self.bump();
+            let n = self.expect_int()?;
+            if n.value < 1 {
+                return Err(ParseError {
+                    span: n.span,
+                    message: "pack_replayed_flight takes a 1-based flight number".into(),
+                });
+            }
+            self.expect_newline_or_rbrace()?;
+            return Ok(Step::Dtls {
+                op: crate::ir::DtlsOp::PackReplayedFlight(n.value as usize),
+                span: start.join(n.span),
+            });
+        }
         if self.at_ident("map_record_sequences") {
             let start = self.peek().unwrap().span;
             self.bump();
@@ -2590,7 +2606,7 @@ impl<'a> Parser<'a> {
         Err(ParseError {
             span: t.as_ref().map(|t| t.span).unwrap_or(Span::dummy()),
             message: format!(
-                "expected `send`, `recv`, `close`, `wait`, `repeat N {{ ... }}`, `advance_clock`, `expect next_timeout`, `expect no_timeout`, `expect peer_restarts N`, `expect silence`, `set_timeout`, `expect_retransmit`, `resend_flight`, `rotate_cookie_secret`, `renegotiate`, `coalesce {{ ... }}`, `atomic {{ ... }}`, `flush_fragment`, a DTLS flight step (`discard_flight`, `retransmit_flight`, `hold_flight`, `hold_retransmit`, `release_flight`, `replay_flight N`, `interleave_flight [split]`, `begin_renegotiation`, `restart`, `hvr_flood`), found {}",
+                "expected `send`, `recv`, `close`, `wait`, `repeat N {{ ... }}`, `advance_clock`, `expect next_timeout`, `expect no_timeout`, `expect peer_restarts N`, `expect silence`, `set_timeout`, `expect_retransmit`, `resend_flight`, `rotate_cookie_secret`, `renegotiate`, `coalesce {{ ... }}`, `atomic {{ ... }}`, `flush_fragment`, a DTLS flight step (`discard_flight`, `retransmit_flight`, `hold_flight`, `hold_retransmit`, `release_flight`, `replay_flight N`, `pack_replayed_flight N`, `interleave_flight [split]`, `begin_renegotiation`, `restart`, `hvr_flood`), found {}",
                 t.as_ref()
                     .map(|t| describe_tok(&t.tok))
                     .unwrap_or_else(|| "end of file".into())

@@ -150,7 +150,8 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `recv HelloVerifyRequest`, the `uut` block inside a `session`,
 `assert key_updates == N`, the `lacks_random_suffix` matcher on
 `recv ServerHello`, the `record_version` matcher on `recv ClientHello`,
-`unavailable: true` on `recv Exporter`, the `uut` fields
+`unavailable: true` on `recv Exporter`, the DTLS step
+`pack_replayed_flight N`, the `uut` fields
 `max_useless_records`, `session_ticket_lifetime`, `status_request`,
 `psk_identity_hint`, `write_after_peer_close` and
 `use_ecc_point_compression`, and the value `none` for `verify_prefs` and
@@ -918,6 +919,7 @@ arguments are shown in brackets; `INDICES` means a literal list such as
 | `discard_flight`, `hold_flight`, `hold_retransmit`, `release_flight [INDICES]` | Control queued flight delivery |
 | `retransmit_flight [split INDICES]`, `replay_flight N` | Retransmit or replay recorded traffic |
 | `interleave_flight [split]`, `future_seq_first` | Control flight ordering |
+| `pack_replayed_flight N` | Append an earlier flight's handshake messages to the pending flight's last record |
 | `map_record_sequences identity`, `map_record_sequences multiply N`, `map_record_sequences xor N` | Select a record-sequence mapping |
 | `set_mtu N` | Change the datagram size limit |
 | `rotate_cookie_secret`, `restart` | Cookie-key or endpoint lifecycle control |

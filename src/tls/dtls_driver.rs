@@ -3009,6 +3009,17 @@ impl TlsEndpoint for DtlsClient {
                 })?;
                 self.send_datagram(&dg)
             }
+            DtlsOp::PackReplayedFlight(n) => {
+                let earlier = self.flight_history.get(n - 1).ok_or_else(|| {
+                    TlsError::Dtls(format!(
+                        "pack_replayed_flight {}: only {} flights sent",
+                        n,
+                        self.flight_history.len()
+                    ))
+                })?;
+                self.outgoing = pack_replayed_flight(&self.outgoing, earlier)?;
+                Ok(())
+            }
             DtlsOp::MapRecordSequences(map) => {
                 self.flush()?;
                 self.record_sequence_map = *map;
@@ -3411,6 +3422,50 @@ pub(crate) fn interleave_records(pending: &[u8]) -> Result<Vec<Vec<u8>>, TlsErro
     Ok(out)
 }
 
+/// `pack_replayed_flight N`: the pending flight with the handshake messages
+/// of an earlier flight appended to its last record. Both have to be epoch 0
+/// handshake records: there the payload is the messages themselves, and one
+/// record can carry any number of them.
+pub(crate) fn pack_replayed_flight(pending: &[u8], earlier: &[u8]) -> Result<Vec<u8>, TlsError> {
+    let bad = |e| TlsError::Dtls(format!("bad record: {:?}", e));
+    let mut records = split_records(pending)?;
+    let last = records.pop().ok_or_else(|| {
+        TlsError::Dtls("pack_replayed_flight with nothing pending: put it after a `send`".into())
+    })?;
+    let (header, body, _) = parse_record(&last).map_err(bad)?;
+    let plain_handshake = |h: &crate::tls::dtls_record::DtlsRecordHeader| {
+        h.content_type == CONTENT_TYPE_HANDSHAKE && h.epoch == 0
+    };
+    if !plain_handshake(&header) {
+        return Err(TlsError::Dtls(
+            "pack_replayed_flight needs the pending flight to end in an epoch 0 handshake record"
+                .into(),
+        ));
+    }
+    let mut payload = body.to_vec();
+    for record in split_records(earlier)? {
+        let (old_header, old_body, _) = parse_record(&record).map_err(bad)?;
+        if !plain_handshake(&old_header) {
+            return Err(TlsError::Dtls(
+                "pack_replayed_flight replays epoch 0 handshake records only".into(),
+            ));
+        }
+        payload.extend_from_slice(old_body);
+    }
+    let length = u16::try_from(payload.len())
+        .map_err(|_| TlsError::Dtls("pack_replayed_flight: the record would not fit".into()))?;
+    let packed = crate::tls::dtls_record::DtlsRecordHeader::new(
+        header.content_type,
+        header.epoch,
+        header.sequence_number,
+        length,
+    );
+    let mut out = records.concat();
+    out.extend_from_slice(&packed.encode());
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
 /// Split a datagram into its encoded records (each with its 13-byte header).
 pub(crate) fn split_records(dg: &[u8]) -> Result<Vec<Vec<u8>>, TlsError> {
     let mut off = 0;
@@ -3505,6 +3560,33 @@ pub(crate) fn build_handshake(msg_type: u8, message_seq: u16, body: &[u8]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_replayed_flight_appends_to_the_last_pending_record() {
+        use crate::tls::dtls_record::encode_record;
+        let live_a = encode_record(CONTENT_TYPE_HANDSHAKE, 0, 7, b"first");
+        let live_b = encode_record(CONTENT_TYPE_HANDSHAKE, 0, 8, b"second");
+        let stale = [
+            encode_record(CONTENT_TYPE_HANDSHAKE, 0, 0, b"old-1"),
+            encode_record(CONTENT_TYPE_HANDSHAKE, 0, 1, b"old-2"),
+        ]
+        .concat();
+        let pending = [live_a.clone(), live_b].concat();
+        let packed = pack_replayed_flight(&pending, &stale).unwrap();
+        let records = split_records(&packed).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0], live_a);
+        // One record, under the live record's own sequence number, with the
+        // stale messages after the live one.
+        let (header, body, _) = parse_record(&records[1]).unwrap();
+        assert_eq!((header.epoch, header.sequence_number), (0, 8));
+        assert_eq!(body, b"secondold-1old-2");
+
+        assert!(pack_replayed_flight(&[], &stale).is_err());
+        let protected = encode_record(CONTENT_TYPE_HANDSHAKE, 1, 0, b"sealed");
+        assert!(pack_replayed_flight(&pending, &protected).is_err());
+        assert!(pack_replayed_flight(&protected, &stale).is_err());
+    }
 
     fn certificate_client(suite: u16) -> DtlsClient {
         let cfg = DtlsClientConfig {

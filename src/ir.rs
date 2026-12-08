@@ -2616,6 +2616,12 @@ pub enum DtlsOp {
     /// `replay_flight N`: send the Nth flight (1-based, counting every flushed
     /// datagram) again, byte-identical.
     ReplayFlight(usize),
+    /// `pack_replayed_flight N`: put the handshake messages of the Nth flight
+    /// this endpoint sent (1-based) after the last message of the pending
+    /// flight, inside the same record. The peer reads a live message and then
+    /// a stale one from one record, and must discard the stale one without
+    /// holding it against the live one (RFC 6347 4.2.2).
+    PackReplayedFlight(usize),
     /// Apply a deterministic mapping to every subsequently allocated outbound
     /// DTLS record sequence number. This produces validly authenticated records
     /// with large gaps or non-monotonic numbering for replay-window tests.
@@ -2704,6 +2710,7 @@ impl DtlsOp {
             DtlsOp::ReleaseFlight { records: None } => "release_flight".into(),
             DtlsOp::ReleaseFlight { records: Some(r) } => format!("release_flight {:?}", r),
             DtlsOp::ReplayFlight(n) => format!("replay_flight {}", n),
+            DtlsOp::PackReplayedFlight(n) => format!("pack_replayed_flight {}", n),
             DtlsOp::MapRecordSequences(DtlsSequenceMap::Identity) => {
                 "map_record_sequences identity".into()
             }

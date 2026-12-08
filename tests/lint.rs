@@ -1865,6 +1865,7 @@ plzn tls "dtls/frag-server" {
     send ServerHelloDone @ offset_overflow
     send ClientKeyExchange @ fragment_length_mismatch 8
     future_seq_first
+    pack_replayed_flight 1
     interleave_flight
     interleave_flight split
     header_only_flood 8
