@@ -360,6 +360,9 @@ pub struct UutConfig {
     pub dtls_restart_handover: Option<bool>,
     /// Botan `minimum_key_update_interval_ms` (0 = no rate limit).
     pub min_key_update_interval_ms: Option<u32>,
+    /// Feature-gated knobs (`schema::UUT_FEATURE_KNOBS`): sent in the `uut`
+    /// object of the shim's configuration, to a shim that lists `uut.NAME`.
+    pub knobs: Vec<(String, crate::schema::KnobValue)>,
     /// The shim's own PSK when it must differ from the `psk { }` block
     /// (hex secret / identity string): wrong-key and unknown-identity negatives.
     pub psk_secret: Option<String>,

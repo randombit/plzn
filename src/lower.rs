@@ -3400,6 +3400,7 @@ fn lower_with_binding(
             dtls_max_hello_verify_requests: u.dtls_max_hello_verify_requests,
             dtls_cookie_lifetime_s: u.dtls_cookie_lifetime_s,
             dtls_restart_handover: u.dtls_restart_handover,
+            knobs: u.knobs.clone(),
             min_key_update_interval_ms: u.min_key_update_interval_ms,
             psk_secret: u.psk_secret.clone(),
             psk_identity: u.psk_identity.clone(),

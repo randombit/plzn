@@ -385,6 +385,15 @@ struct ShimConfig {
       std::optional<uint32_t> record_size_limit;           // RFC 8449 receive limit to advertise
       std::optional<uint32_t> max_handshake_message_size;  // largest peer handshake body; 0 = no limit
       std::optional<uint32_t> records_per_traffic_key;  // automatic TLS 1.3 KeyUpdate after N records            // tickets per handshake; 0 = no resumption at all
+      // The `uut` object: knobs the runner sends only to a shim that lists
+      // the feature `uut.NAME` in its --plzn-shim-info.
+      std::optional<uint32_t> max_useless_records;      // consecutive records of no use before the peer is cut off
+      bool max_useless_records_none = false;            // `none`: no such limit
+      std::optional<uint32_t> session_ticket_lifetime;  // seconds; 0 = no limit
+      std::optional<bool> status_request;               // take part in OCSP stapling's status_request
+      bool psk_identity_hint_none = false;              // a PSK server gives no identity hint
+      bool dtls_max_retransmissions_none = false;       // no bound on timer retransmissions
+      bool verify_prefs_none = false;                   // no signature scheme is acceptable
       std::optional<std::string> extended_master_secret;  // "require" | "allow" | "off"
       std::optional<bool> encrypt_then_mac;
       std::optional<bool> middlebox_compat;

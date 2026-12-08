@@ -149,8 +149,11 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `record_seq` matchers. Revision 1.3 added `adopt` on
 `recv HelloVerifyRequest`, the `uut` block inside a `session`,
 `assert key_updates == N`, the `lacks_random_suffix` matcher on
-`recv ServerHello`, and `unavailable: true` on `recv Exporter`. A test that
-uses none of these may keep `syntax 1.0`.
+`recv ServerHello`, `unavailable: true` on `recv Exporter`, the `uut` fields
+`max_useless_records`, `session_ticket_lifetime`, `status_request` and
+`psk_identity_hint`, and the value `none` for `verify_prefs` and
+`dtls_max_retransmissions`. A test that uses none of these may keep
+`syntax 1.0`.
 
 ### Credentials
 

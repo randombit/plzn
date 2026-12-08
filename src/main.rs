@@ -2700,6 +2700,19 @@ fn missing_shim_feature(
             "recv Exporter { unavailable: true }: this shim cannot report a refused export".into(),
         );
     }
+    let knobs = program.uut.as_ref().map(|uut| uut.knobs.as_slice());
+    for (name, value) in knobs.unwrap_or_default() {
+        if !shim.has_feature(&format!("uut.{name}")) {
+            let value = match value {
+                plzn::schema::KnobValue::Bool(b) => b.to_string(),
+                plzn::schema::KnobValue::Count(n) => n.to_string(),
+                plzn::schema::KnobValue::None => "none".into(),
+            };
+            return Some(format!(
+                "uut.{name}: {value}: this shim has no such control"
+            ));
+        }
+    }
     None
 }
 

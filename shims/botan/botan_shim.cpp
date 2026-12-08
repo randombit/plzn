@@ -67,6 +67,17 @@ template <typename Policy>
 constexpr bool has_records_per_traffic_key = requires(Policy p) { p.records_per_traffic_key(); };
 
 template <typename Policy>
+constexpr bool has_max_useless_records = requires(Policy p) { p.max_useless_records(); };
+
+template <typename Policy>
+std::optional<size_t> default_max_useless_records() {
+   if constexpr(has_max_useless_records<Policy>) {
+      return Policy().max_useless_records();
+   }
+   return std::nullopt;
+}
+
+template <typename Policy>
 uint64_t default_records_per_traffic_key() {
    if constexpr(has_records_per_traffic_key<Policy>) {
       return Policy().records_per_traffic_key();
@@ -188,6 +199,11 @@ class Shim_Policy final : public Botan::TLS::Policy {
       }
 
       std::vector<Botan::TLS::Signature_Scheme> acceptable_signature_schemes() const override {
+         // `uut { verify_prefs: none }`: no scheme at all, which an empty
+         // list cannot say (that is "the library's default").
+         if(m_cfg.verify_prefs_none) {
+            return {};
+         }
          if(m_cfg.verify_prefs.empty()) {
             return Botan::TLS::Policy::acceptable_signature_schemes();
          }
@@ -374,6 +390,33 @@ class Shim_Policy final : public Botan::TLS::Policy {
          return m_cfg.session_tickets.value_or(Botan::TLS::Policy::new_session_tickets_upon_handshake_success());
       }
 
+      // `uut { max_useless_records: N | none }`: how many records in a row
+      // may do nothing for the connection before the peer is cut off.
+      // No `override`: released Botan packages do not expose this API yet.
+      std::optional<size_t> max_useless_records() const {
+         if(m_cfg.max_useless_records_none) {
+            return std::nullopt;
+         }
+         if(m_cfg.max_useless_records.has_value()) {
+            return static_cast<size_t>(*m_cfg.max_useless_records);
+         }
+         return default_max_useless_records<Botan::TLS::Policy>();
+      }
+
+      // `uut { session_ticket_lifetime: SECONDS }`; 0 = tickets do not expire.
+      std::chrono::seconds session_ticket_lifetime() const override {
+         if(m_cfg.session_ticket_lifetime.has_value()) {
+            return std::chrono::seconds(*m_cfg.session_ticket_lifetime);
+         }
+         return Botan::TLS::Policy::session_ticket_lifetime();
+      }
+
+      // `uut { status_request: false }`: a client does not offer the
+      // status_request extension, and a server does not answer it.
+      bool support_cert_status_message() const override {
+         return m_cfg.status_request.value_or(Botan::TLS::Policy::support_cert_status_message());
+      }
+
       size_t dtls_default_mtu() const override { return m_cfg.mtu; }
 
       size_t dtls_initial_timeout() const override { return m_cfg.initial_timeout_ms; }
@@ -384,6 +427,10 @@ class Shim_Policy final : public Botan::TLS::Policy {
 
 #if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 13, 0)
       std::optional<size_t> dtls_maximum_retransmissions() const override {
+         // `uut { dtls_max_retransmissions: none }`: the timer never gives up.
+         if(m_cfg.dtls_max_retransmissions_none) {
+            return std::nullopt;
+         }
          if(m_cfg.dtls_max_retransmissions.has_value()) {
             return static_cast<size_t>(*m_cfg.dtls_max_retransmissions);
          }
@@ -774,6 +821,10 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
       }
 
       std::string psk_identity_hint(const std::string&, const std::string&) override {
+         // `uut { psk_identity_hint: none }`: a server with no hint to give.
+         if(m_cfg.psk_identity_hint_none) {
+            return "";
+         }
          return m_psk_identity.value_or("");
       }
 
@@ -1245,7 +1296,7 @@ int main(int argc, char* argv[]) {
    for(int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable"]})"
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable","uut.max_useless_records","uut.session_ticket_lifetime","uut.status_request","uut.psk_identity_hint","uut.dtls_max_retransmissions","uut.verify_prefs"]})"
                    << std::endl;
          return 0;
       } else if(a == "-config" && i + 1 < argc) {
@@ -1281,6 +1332,15 @@ int main(int argc, char* argv[]) {
    if(cfg.records_per_traffic_key.has_value() && !has_records_per_traffic_key<Botan::TLS::Policy>) {
       plzn::report_unsupported("records_per_traffic_key", "this Botan build has no automatic KeyUpdate policy API");
    }
+   if((cfg.max_useless_records.has_value() || cfg.max_useless_records_none) &&
+      !has_max_useless_records<Botan::TLS::Policy>) {
+      plzn::report_unsupported("max_useless_records", "this Botan build has no useless-record limit in its policy");
+   }
+#if BOTAN_VERSION_CODE < BOTAN_VERSION_CODE_FOR(3, 13, 0)
+   if(cfg.dtls_max_retransmissions_none) {
+      plzn::report_unsupported("dtls_max_retransmissions", "an unbounded retransmission timer needs Botan 3.13 or later");
+   }
+#endif
 #if BOTAN_VERSION_CODE < BOTAN_VERSION_CODE_FOR(3, 12, 0)
    if(cfg.extended_master_secret == "require") {
       plzn::report_unsupported("extended_master_secret", "requiring EMS needs Botan 3.12 or later");

@@ -1655,3 +1655,47 @@ mod named_constant_tests {
         assert_eq!(domain_name(NameDomain::Extension, 0x0a0a), None);
     }
 }
+
+/// What a feature-gated `uut` knob takes as its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnobKind {
+    /// `true` or `false`.
+    Bool,
+    /// A count, 0 through 4294967295.
+    Count,
+    /// A count, or `none` for "no limit".
+    CountOrNone,
+    /// `none` only: the knob takes the thing away.
+    NoneOnly,
+}
+
+/// The value written for a feature-gated `uut` knob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnobValue {
+    Bool(bool),
+    Count(u32),
+    None,
+}
+
+/// `uut` knobs that reach the shim in the `uut` object of its configuration
+/// and that only a shim listing the feature `uut.NAME` is sent. A shim that
+/// does not list it skips the test, so a knob one library has needs no line
+/// in the shims of the others.
+///
+/// `dtls_max_retransmissions` and `verify_prefs` are older fields with typed
+/// values of their own; only their `none` form goes this way.
+pub const UUT_FEATURE_KNOBS: &[(&str, KnobKind)] = &[
+    ("max_useless_records", KnobKind::CountOrNone),
+    ("session_ticket_lifetime", KnobKind::Count),
+    ("status_request", KnobKind::Bool),
+    ("psk_identity_hint", KnobKind::NoneOnly),
+    ("dtls_max_retransmissions", KnobKind::NoneOnly),
+    ("verify_prefs", KnobKind::NoneOnly),
+];
+
+pub fn uut_feature_knob(name: &str) -> Option<KnobKind> {
+    UUT_FEATURE_KNOBS
+        .iter()
+        .find(|(knob, _)| *knob == name)
+        .map(|(_, kind)| *kind)
+}

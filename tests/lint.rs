@@ -5377,6 +5377,114 @@ plzn tls "stream/application-data" {
     );
 }
 
+/// Feature-gated `uut` knobs: parsed by kind, carried to the shim in its `uut`
+/// object, and a session's value replaces the test's.
+#[test]
+fn feature_gated_uut_knobs() {
+    use plzn::schema::KnobValue;
+    let case = |fields: &str| {
+        format!(
+            "plzn tls \"uut/knobs\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [dtls12]\n{fields}  }}\n  flow handshake {{\n    \
+             send AppData\n    recv AppData\n  }}\n  expect ok\n}}\n"
+        )
+    };
+    let source = case(
+        "    max_useless_records: none\n    session_ticket_lifetime: 0\n    \
+         status_request: false\n    psk_identity_hint: none\n    \
+         dtls_max_retransmissions: none\n    verify_prefs: none\n",
+    );
+    lint_ok(&source);
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    let uut = programs[0].uut.as_ref().unwrap();
+    assert_eq!(
+        uut.knobs,
+        vec![
+            ("max_useless_records".to_string(), KnobValue::None),
+            ("session_ticket_lifetime".to_string(), KnobValue::Count(0)),
+            ("status_request".to_string(), KnobValue::Bool(false)),
+            ("psk_identity_hint".to_string(), KnobValue::None),
+            ("dtls_max_retransmissions".to_string(), KnobValue::None),
+            ("verify_prefs".to_string(), KnobValue::None),
+        ]
+    );
+    assert_eq!(uut.dtls_max_retransmissions, None);
+    let cfg = plzn::shim::ShimConfig::for_program(&programs[0], None, None, Some("botan")).unwrap();
+    let json = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(
+        json["uut"],
+        serde_json::json!({
+            "max_useless_records": "none",
+            "session_ticket_lifetime": 0,
+            "status_request": false,
+            "psk_identity_hint": "none",
+            "dtls_max_retransmissions": "none",
+            "verify_prefs": "none",
+        })
+    );
+
+    // A count where one is allowed; the older fields keep their typed form
+    // and send nothing in the `uut` object.
+    let counted = case("    max_useless_records: 4\n    dtls_max_retransmissions: 3\n");
+    lint_ok(&counted);
+    let file = plzn::parse::parse(&plzn::lex::lex(&counted).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    let uut = programs[0].uut.as_ref().unwrap();
+    assert_eq!(
+        uut.knobs,
+        vec![("max_useless_records".to_string(), KnobValue::Count(4))]
+    );
+    assert_eq!(uut.dtls_max_retransmissions, Some(3));
+    let plain = case("");
+    let file = plzn::parse::parse(&plzn::lex::lex(&plain).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    let cfg = plzn::shim::ShimConfig::for_program(&programs[0], None, None, Some("botan")).unwrap();
+    assert!(serde_json::to_value(&cfg).unwrap().get("uut").is_none());
+
+    // In a session's own block a knob replaces the test's value, and the
+    // knobs the session leaves alone stay.
+    let sessions = "plzn tls \"uut/knobs-in-a-session\" {\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+         uut server {\n    versions: [tls13]\n    max_useless_records: 4\n    status_request: false\n  }\n  \
+         session initial {\n    flow handshake {\n      send AppData\n      recv AppData\n      close\n    }\n    expect ok\n  }\n  \
+         session again [resumes: initial] {\n    uut {\n      max_useless_records: none\n    }\n    \
+         flow handshake {\n      send AppData\n      recv AppData\n    }\n    expect ok\n  }\n}\n";
+    lint_ok(sessions);
+    let file = plzn::parse::parse(&plzn::lex::lex(sessions).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    let knobs = |program: &plzn::ir::Program| {
+        let mut knobs = program.uut.as_ref().unwrap().knobs.clone();
+        knobs.sort_by(|a, b| a.0.cmp(&b.0));
+        knobs
+    };
+    assert_eq!(
+        knobs(&programs[0]),
+        vec![
+            ("max_useless_records".to_string(), KnobValue::Count(4)),
+            ("status_request".to_string(), KnobValue::Bool(false)),
+        ]
+    );
+    assert_eq!(
+        knobs(&programs[1]),
+        vec![
+            ("max_useless_records".to_string(), KnobValue::None),
+            ("status_request".to_string(), KnobValue::Bool(false)),
+        ]
+    );
+
+    let hint = lint_err(&case("    psk_identity_hint: 4\n"));
+    assert!(
+        hint.contains("uut.psk_identity_hint takes only `none`"),
+        "{hint}"
+    );
+    let twice = lint_err(&case(
+        "    status_request: true\n    status_request: false\n",
+    ));
+    assert!(twice.contains("status_request"), "{twice}");
+    lint_err(&case("    session_ticket_lifetime: none\n"));
+    lint_err(&case("    status_request: 1\n"));
+}
+
 /// `recv Exporter { unavailable: true }`: the UUT must refuse to export.
 #[test]
 fn exporter_may_be_required_to_refuse() {

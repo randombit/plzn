@@ -801,7 +801,7 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 | `alpn_decline` | `true` / `false` | shim refuses every offered protocol |
 | `srtp_profiles` | `[srtp_aes128_cm_hmac_sha1_80, ...]` | DTLS-SRTP profiles the UUT offers/accepts, in preference order |
 | `expect_srtp_profile` | a profile name or wire value | assert the library reports this negotiated profile (`0` = none) |
-| `signing_prefs`, `verify_prefs` | `[rsa_pss_rsae_sha256, 0x0403]` | signature schemes the shim signs with / accepts from plzn (`verify_prefs` on a client is its signature_algorithms extension and is enforced on the ServerKeyExchange it receives; OpenSSL keeps a client's two lists in one, so it refuses `signing_prefs` and `verify_prefs` together on a client unless they name the same list; the rustls shim applies it to its accept-any verifier, client role only) |
+| `signing_prefs`, `verify_prefs` | `[rsa_pss_rsae_sha256, 0x0403]` | signature schemes the shim signs with / accepts from plzn (`verify_prefs` on a client is its signature_algorithms extension and is enforced on the ServerKeyExchange it receives; OpenSSL keeps a client's two lists in one, so it refuses `signing_prefs` and `verify_prefs` together on a client unless they name the same list; the rustls shim applies it to its accept-any verifier, client role only). `verify_prefs: none` means no scheme at all is acceptable, which an empty list cannot say (Botan only; a TLS 1.2 server then has nothing to put in a CertificateRequest) |
 | `server_preference` | `true` / `false` | server selects by its own suite (and, Botan/OpenSSL, group) order instead of the client's |
 | `renegotiation` | `none` / `client` / `server` / `both` | which side may initiate renegotiation; `none` refuses with a `no_renegotiation` warning |
 | `session_tickets` | `0`, `1`, `2`, ... | tickets issued per handshake; `0` also disables resumption |
@@ -810,6 +810,10 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 | `record_size_limit` | `64` ... `16385` | RFC 8449 receive limit the UUT advertises and enforces |
 | `max_handshake_message_size` | `0` ... `16777215` | largest handshake message body the UUT accepts from plzn, in bytes, every message type alike (`0` = no limit; syntax 1.1). See "Handshake message size limits" |
 | `records_per_traffic_key` | `0`, `4`, ... | TLS 1.3: send an automatic KeyUpdate after this many records (Botan only; `0` = never) |
+| `max_useless_records` | `4`, ... / `none` | how many records in a row may do nothing for the connection (warning alerts, empty records) before the UUT cuts the peer off; `none` = no limit (Botan only) |
+| `session_ticket_lifetime` | `86400`, ... | the ticket lifetime the UUT's policy asks for, in seconds; `0` = tickets do not expire (Botan only) |
+| `status_request` | `true` / `false` | whether a client UUT offers, and a server UUT answers, the status_request extension (Botan only; `ocsp_stapling` is the server's staple itself) |
+| `psk_identity_hint` | `none` | a PSK server UUT gives no identity hint, so a plain PSK key exchange has no ServerKeyExchange (Botan only) |
 | `key_update` | `true` / `false` | initiate one post-handshake KeyUpdate before application data (BoringSSL; useful for DTLS 1.3 ACK/epoch tests) |
 | `extended_master_secret` | `require` / `allow` / `off` | RFC 7627 posture; `require` rejects a client without it, `off` never negotiates it |
 | `encrypt_then_mac` | `true` / `false` | negotiate RFC 7366 on CBC suites |
@@ -830,7 +834,11 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 A library that cannot apply a knob value says so instead of ignoring it: the
 shim exits with `unsupported_config` naming the knob, and the case is reported
 as `[SKIP] <id> — <backend> cannot apply: uut.<knob>: <why>` rather than
-passing vacuously. What each library can switch:
+passing vacuously. The newer knobs
+(`max_useless_records` and the others in the last row below) never reach a
+shim that does not list them as a feature in its `--plzn-shim-info`: the
+runner skips the case itself, with `uut.<knob>: <value>: this shim has no
+such control`. What each library can switch:
 
 | Knob | Botan | OpenSSL | rustls |
 |------|-------|---------|--------|
@@ -842,6 +850,7 @@ passing vacuously. What each library can switch:
 | `record_size_limit` | TLS 1.3 | unsupported | unsupported |
 | `max_handshake_message_size` | any | unsupported | unsupported |
 | `records_per_traffic_key` | any | unsupported | unsupported |
+| `max_useless_records`, `session_ticket_lifetime`, `status_request`, `psk_identity_hint`, `verify_prefs: none`, `dtls_max_retransmissions: none` | any | skipped | skipped |
 | `key_update` | unsupported | unsupported | unsupported |
 | `extended_master_secret` | `require`, `allow` | `allow`, `off` | `require`, `allow` |
 | `encrypt_then_mac` | both | both | `false` only (no CBC) |
@@ -1789,7 +1798,7 @@ reachable through `uut`:
 |-------------|---------------------|---------|
 | `initial_timeout_ms`, `dtls_max_timeout_ms` | `dtls_initial_timeout`, `dtls_maximum_timeout` | the virtual-clock retransmit schedule (`DTLS_set_timer_cb`, doubling, capped) |
 | `dtls_flight_timeout_ms` | `dtls_flight_timeout` (DTLS 1.3 per-flight guard timer) | unsupported (SKIPs) |
-| `dtls_max_retransmissions` | `dtls_maximum_retransmissions` (the handshake gives up past it) | the budget the timer callback enforces before it stops re-sending |
+| `dtls_max_retransmissions` | `dtls_maximum_retransmissions` (the handshake gives up past it); `none` leaves the timer without a bound | the budget the timer callback enforces before it stops re-sending; `none` is skipped |
 | `dtls_max_hello_verify_requests` | `dtls_maximum_hello_verify_requests` | unsupported (SKIPs) |
 | `dtls_require_cookie` | `dtls_server_require_cookie_exchange` | `SSL_OP_COOKIE_EXCHANGE` (DTLS 1.3: the HelloRetryRequest cookie; the shim defaults it off there) |
 | `dtls_epoch0_restart` | `allow_dtls_epoch0_restart` | unsupported (SKIPs) |

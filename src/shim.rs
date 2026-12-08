@@ -468,6 +468,10 @@ pub struct ShimConfig {
     /// Initiate one post-handshake KeyUpdate before entering the application loop.
     #[serde(skip_serializing_if = "is_false")]
     pub key_update: bool,
+    /// Feature-gated `uut` knobs by name: a number, a boolean, or the string
+    /// `none`. Sent only to a shim that lists `uut.NAME` for each.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub uut: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extended_master_secret: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -910,6 +914,19 @@ impl ShimConfig {
             cfg.server_certificate_types = u.server_certificate_types.clone();
             cfg.client_certificate_types = u.client_certificate_types.clone();
             cfg.min_key_update_interval_ms = u.min_key_update_interval_ms;
+            cfg.uut = u
+                .knobs
+                .iter()
+                .map(|(name, value)| {
+                    use crate::schema::KnobValue;
+                    let value = match value {
+                        KnobValue::Bool(b) => serde_json::Value::Bool(*b),
+                        KnobValue::Count(n) => serde_json::Value::from(*n),
+                        KnobValue::None => serde_json::Value::from("none"),
+                    };
+                    (name.clone(), value)
+                })
+                .collect();
             cfg.renegotiate_after_handshake = u.renegotiate_after_handshake;
             cfg.hello_request_after_app_data = u.hello_request_after_app_data;
             cfg.require_client_cert_on_renegotiation = u.require_client_cert_on_renegotiation;
@@ -1373,6 +1390,7 @@ impl Default for ShimConfig {
             max_handshake_message_size: None,
             records_per_traffic_key: None,
             key_update: false,
+            uut: std::collections::BTreeMap::new(),
             post_handshake_auth: None,
             extended_master_secret: None,
             encrypt_then_mac: None,

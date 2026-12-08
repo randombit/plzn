@@ -1398,6 +1398,7 @@ impl<'a> Parser<'a> {
             dtls_max_hello_verify_requests: None,
             dtls_cookie_lifetime_s: None,
             dtls_restart_handover: None,
+            knobs: Vec::new(),
             numeric_literals: Vec::new(),
             min_key_update_interval_ms: None,
             psk_secret: None,
@@ -1494,7 +1495,19 @@ impl<'a> Parser<'a> {
                     block.signing_prefs = self.parse_uut_sigalg_list(&mut block.numeric_literals)?
                 }
                 "verify_prefs" => {
-                    block.verify_prefs = self.parse_uut_sigalg_list(&mut block.numeric_literals)?
+                    block.knobs.retain(|(name, _)| name != "verify_prefs");
+                    if self.at_ident("none") {
+                        // No scheme at all is acceptable, which an empty
+                        // list cannot say: that is the library's default.
+                        self.bump();
+                        block.verify_prefs = Vec::new();
+                        block
+                            .knobs
+                            .push(("verify_prefs".into(), crate::schema::KnobValue::None));
+                    } else {
+                        block.verify_prefs =
+                            self.parse_uut_sigalg_list(&mut block.numeric_literals)?
+                    }
                 }
                 "server_preference" => block.server_preference = Some(self.parse_bool()?),
                 "encrypt_then_mac" => block.encrypt_then_mac = Some(self.parse_bool()?),
@@ -1569,8 +1582,20 @@ impl<'a> Parser<'a> {
                     block.initial_timeout_ms = Some(self.parse_uut_u32("initial_timeout_ms")?)
                 }
                 "dtls_max_retransmissions" => {
-                    block.dtls_max_retransmissions =
-                        Some(self.parse_uut_u32("dtls_max_retransmissions")?)
+                    block
+                        .knobs
+                        .retain(|(name, _)| name != "dtls_max_retransmissions");
+                    if self.at_ident("none") {
+                        self.bump();
+                        block.dtls_max_retransmissions = None;
+                        block.knobs.push((
+                            "dtls_max_retransmissions".into(),
+                            crate::schema::KnobValue::None,
+                        ));
+                    } else {
+                        block.dtls_max_retransmissions =
+                            Some(self.parse_uut_u32("dtls_max_retransmissions")?)
+                    }
                 }
                 "dtls_max_timeout_ms" => {
                     block.dtls_max_timeout_ms = Some(self.parse_uut_u32("dtls_max_timeout_ms")?)
@@ -1620,6 +1645,31 @@ impl<'a> Parser<'a> {
                     block.post_handshake_auth =
                         Some(self.parse_uut_choice("post_handshake_auth", &["request", "require"])?)
                 }
+                name if crate::schema::uut_feature_knob(name).is_some() => {
+                    use crate::schema::{KnobKind, KnobValue};
+                    let kind = crate::schema::uut_feature_knob(name).expect("checked above");
+                    let value = match kind {
+                        KnobKind::Bool => KnobValue::Bool(self.parse_bool()?),
+                        KnobKind::Count => KnobValue::Count(self.parse_uut_u32(name)?),
+                        KnobKind::CountOrNone if self.at_ident("none") => {
+                            self.bump();
+                            KnobValue::None
+                        }
+                        KnobKind::CountOrNone => KnobValue::Count(self.parse_uut_u32(name)?),
+                        KnobKind::NoneOnly if self.at_ident("none") => {
+                            self.bump();
+                            KnobValue::None
+                        }
+                        KnobKind::NoneOnly => {
+                            return Err(ParseError {
+                                span: field.span,
+                                message: format!("uut.{name} takes only `none`"),
+                            });
+                        }
+                    };
+                    block.knobs.retain(|(knob, _)| knob != name);
+                    block.knobs.push((name.to_string(), value));
+                }
                 other => {
                     return Err(ParseError {
                         span: field.span,
@@ -1636,7 +1686,9 @@ impl<'a> Parser<'a> {
                              dtls_restart_handover, min_key_update_interval_ms, \
                              psk_secret, psk_identity, client_cert, renegotiate_after_handshake, \
                              half_rtt_data, ocsp_stapling, post_handshake_auth, \
-                             hello_request_after_app_data, require_client_cert_on_renegotiation",
+                             hello_request_after_app_data, require_client_cert_on_renegotiation, \
+                             max_useless_records, session_ticket_lifetime, status_request, \
+                             psk_identity_hint",
                             other
                         ),
                     });

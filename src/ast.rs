@@ -193,6 +193,9 @@ pub struct UutBlock {
     /// Whether the application gives the server it puts in a restarted
     /// association's place the ClientHello record the old server handed over.
     pub dtls_restart_handover: Option<bool>,
+    /// Feature-gated knobs (`schema::UUT_FEATURE_KNOBS`), in the order
+    /// written; a name appears once.
+    pub knobs: Vec<(String, crate::schema::KnobValue)>,
     /// D: the numeric literals written in the `curves` / `signing_prefs` /
     /// `verify_prefs` lists (their values are resolved at parse time; the
     /// named-constant lint still needs to see them).

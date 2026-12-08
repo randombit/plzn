@@ -91,6 +91,7 @@ malformed output, and a named but unreadable sidecar are setup errors.
 implements. plzn skips a test that needs a part the shim does not list:
 
 - `connection_configs`, described with that field below.
+- `uut.NAME`: the knob `NAME` of the `uut` object, described below.
 - `exporter_unavailable`: the `key_material` kind of that name. The shim asks
   its library for the exported keying material the request describes and
   writes one byte: 1 when the library refused, 0 when it exported.
@@ -233,6 +234,22 @@ For a multi-session shim-client run, `connection_versions` gives the exact wire
 version for each successive connection. The shim must retain its process-wide
 session cache while pinning each client connection to the corresponding entry;
 this is what makes TLS/DTLS cross-version resumption tests deterministic.
+
+`uut` is an object of policy knobs that few libraries have. Each entry is a
+number, a boolean, or the string `"none"`, and the runner sends an entry only
+to a shim that lists the feature `uut.NAME`; any other shim skips the test. A
+knob one library has thus needs no line in the shims of the others, which is
+what the older top-level fields (`records_per_traffic_key`,
+`max_handshake_message_size`, ...) cost. The knobs so far:
+
+| entry | value | meaning |
+|---|---|---|
+| `max_useless_records` | count or `"none"` | records in a row that do nothing for the connection before the peer is cut off |
+| `session_ticket_lifetime` | seconds | the policy's ticket lifetime; 0 = no expiry |
+| `status_request` | boolean | whether a client offers, and a server answers, the status_request extension |
+| `psk_identity_hint` | `"none"` | a PSK server gives no identity hint |
+| `dtls_max_retransmissions` | `"none"` | no bound on timer retransmissions (a count goes in `dtls.max_retransmissions`) |
+| `verify_prefs` | `"none"` | no signature scheme is acceptable (a list goes in `verify_prefs`) |
 
 `connection_configs` is sent when a session of the test has a `uut` block of
 its own, and only to a shim that lists the `connection_configs` feature. It

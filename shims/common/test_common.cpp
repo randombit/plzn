@@ -186,6 +186,32 @@ void test_config_full() {
          "per-connection config keeps the run's endpoint");
    check(second.expect.cipher == 49195, "per-connection config keeps the run's self-check");
    check(second.connection_configs.empty(), "selected config carries no nested configs");
+
+   // The `uut` object: feature-gated knobs, each a number, a boolean, or the
+   // string "none".
+   const ShimConfig knobs = ShimConfig::from_json(JsonValue::parse(R"({
+      "role": "server",
+      "runner": { "host": "127.0.0.1", "port": 4433 },
+      "uut": { "max_useless_records": 4, "session_ticket_lifetime": 0, "status_request": false,
+               "psk_identity_hint": "none", "dtls_max_retransmissions": "none", "verify_prefs": "none" }
+   })"));
+   check(knobs.max_useless_records == 4u && !knobs.max_useless_records_none, "uut.max_useless_records count");
+   check(knobs.session_ticket_lifetime == 0u, "uut.session_ticket_lifetime of zero is a value");
+   check(knobs.status_request == false, "uut.status_request");
+   check(knobs.psk_identity_hint_none && knobs.dtls_max_retransmissions_none && knobs.verify_prefs_none,
+         "uut none-only knobs");
+   const ShimConfig no_limit = ShimConfig::from_json(JsonValue::parse(R"({
+      "role": "server",
+      "runner": { "host": "127.0.0.1", "port": 4433 },
+      "uut": { "max_useless_records": "none" }
+   })"));
+   check(no_limit.max_useless_records_none && !no_limit.max_useless_records.has_value(),
+         "uut.max_useless_records none");
+   check(!no_limit.session_ticket_lifetime.has_value() && !no_limit.status_request.has_value() &&
+            !no_limit.psk_identity_hint_none && !no_limit.verify_prefs_none,
+         "absent uut knobs stay unset");
+   check(!c.max_useless_records.has_value() && !c.max_useless_records_none && !c.dtls_max_retransmissions_none,
+         "no uut object leaves every knob unset");
    check(c.cipher_suites.size() == 2 && c.cipher_suites[0] == 4865, "cipher_suites");
    check(c.curves.size() == 2 && c.curves[1] == 29, "curves");
    check(c.signing_prefs.size() == 2 && c.signing_prefs[0] == 1027, "signing_prefs");
