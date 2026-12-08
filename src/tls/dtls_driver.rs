@@ -67,6 +67,23 @@ use crate::transport::UutTransport;
 
 const DTLS12_WIRE_U16: u16 = 0xFEFD;
 
+/// The name of a handshake message a DTLS 1.2 server sends, for a report.
+fn handshake_type_name(msg_type: u8) -> String {
+    match msg_type {
+        crate::tls::codec::HS_HELLO_REQUEST => "HelloRequest".into(),
+        HS_SERVER_HELLO => "ServerHello".into(),
+        HS_HELLO_VERIFY_REQUEST => "HelloVerifyRequest".into(),
+        crate::tls::codec::HS_NEW_SESSION_TICKET => "NewSessionTicket".into(),
+        crate::tls::codec::HS_CERTIFICATE => "Certificate".into(),
+        crate::tls::codec::HS_SERVER_KEY_EXCHANGE => "ServerKeyExchange".into(),
+        crate::tls::codec::HS_CERTIFICATE_REQUEST => "CertificateRequest".into(),
+        crate::tls::codec::HS_SERVER_HELLO_DONE => "ServerHelloDone".into(),
+        HS_FINISHED => "Finished".into(),
+        crate::tls::codec::HS_CERTIFICATE_STATUS => "CertificateStatus".into(),
+        other => format!("handshake message type {}", other),
+    }
+}
+
 enum Kex {
     Psk {
         identity: Vec<u8>,
@@ -2539,6 +2556,103 @@ impl DtlsClient {
         }
     }
 
+    /// What a record the peer sent amounts to, for the report of a `wait` or an
+    /// `expect silence` that found it unread. The header of an epoch 0
+    /// handshake record is in the clear and names the message.
+    fn describe_record(ct: u8, epoch: u16, seq: u64, body: &[u8]) -> String {
+        let kind = match ct {
+            crate::tls::codec::CONTENT_TYPE_CCS => "ChangeCipherSpec".to_string(),
+            CONTENT_TYPE_ALERT => "an alert that does not decode".to_string(),
+            CONTENT_TYPE_APP_DATA => "application data".to_string(),
+            CONTENT_TYPE_HANDSHAKE if epoch == 0 && body.len() >= DTLS_HANDSHAKE_HEADER_LEN => {
+                match DtlsHandshakeHeader::parse(&body[..DTLS_HANDSHAKE_HEADER_LEN]) {
+                    Ok(hdr) => format!(
+                        "{} (message_seq {})",
+                        handshake_type_name(hdr.msg_type),
+                        hdr.message_seq
+                    ),
+                    Err(_) => "a handshake record".to_string(),
+                }
+            }
+            CONTENT_TYPE_HANDSHAKE => "a protected handshake record".to_string(),
+            other => format!("a record of content type {}", other),
+        };
+        format!("{} [epoch {}, record_seq {}]", kind, epoch, seq)
+    }
+
+    /// Add what a datagram carries to the list of what the peer sent unread.
+    fn describe_datagram(dg: &[u8], unread: &mut Vec<String>) {
+        let mut off = 0;
+        while off < dg.len() {
+            let Ok((hdr, body, consumed)) = parse_record(&dg[off..]) else {
+                unread.push(format!(
+                    "{} bytes that are not a DTLS record",
+                    dg.len() - off
+                ));
+                return;
+            };
+            unread.push(Self::describe_record(
+                hdr.content_type,
+                hdr.epoch,
+                hdr.sequence_number,
+                body,
+            ));
+            off += consumed;
+        }
+    }
+
+    /// What earlier receive steps took off the wire and left unread: the peer
+    /// sent it and no step asked for it. Looking uses it up. An alert among
+    /// it is returned as the alert.
+    fn take_unread(&mut self) -> Result<Vec<String>, TlsError> {
+        let mut unread: Vec<String> = self
+            .pending_handshakes
+            .drain(..)
+            .map(|(message, record_seq)| {
+                format!(
+                    "{} (message_seq {}) [epoch 0, record_seq {}]",
+                    handshake_type_name(message.msg_type),
+                    message.message_seq,
+                    record_seq
+                )
+            })
+            .collect();
+        // `pending_records` is popped from the end, so wire order is reversed.
+        let records = std::mem::take(&mut self.pending_records);
+        for (ct, epoch, seq, body) in records.iter().rev() {
+            if *ct == CONTENT_TYPE_ALERT {
+                if let Some((level, description)) = self.decode_alert(*epoch, *seq, body) {
+                    return Err(TlsError::Alert { level, description });
+                }
+            }
+            unread.push(Self::describe_record(*ct, *epoch, *seq, body));
+        }
+        Ok(unread)
+    }
+
+    /// The verdict of a `wait` or an `expect silence` on what it found.
+    fn require_nothing_unread(step: &str, unread: Vec<String>) -> Result<(), TlsError> {
+        if unread.is_empty() {
+            return Ok(());
+        }
+        const SHOWN: usize = 6;
+        let mut listed = unread
+            .iter()
+            .take(SHOWN)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if unread.len() > SHOWN {
+            listed.push_str(", ...");
+        }
+        Err(TlsError::NotSilent(format!(
+            "{}, but the peer sent something no step has read ({} unread: {})",
+            step,
+            unread.len(),
+            listed
+        )))
+    }
+
     fn alert_in_datagram(&self, dg: &[u8]) -> Option<(u8, u8)> {
         let mut off = 0;
         while off < dg.len() {
@@ -2884,6 +2998,64 @@ impl TlsEndpoint for DtlsClient {
         self.negotiated_suite
     }
 
+    /// `wait N ms`: nothing the peer sent may be unread when the time is up.
+    /// An alert is reported as the alert and a close as the close, as `probe`
+    /// does; anything else fails the step and is named. Unlike `probe`, this
+    /// does not let a retransmitted flight, a HelloVerifyRequest or
+    /// application data go by.
+    fn wait(&mut self, millis: u64) -> Result<(), TlsError> {
+        self.flush()?;
+        // What an earlier read left behind was sent before the wait began and
+        // no step read it, which is as much of a response as what comes now.
+        let mut unread = self.take_unread()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(millis.max(1));
+        let mut result = Ok(());
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() && !self.framer.has_pending_datagram() {
+                break;
+            }
+            self.framer
+                .set_read_timeout(Some(remaining.max(std::time::Duration::from_millis(1))))
+                .map_err(|e| TlsError::Dtls(format!("set read timeout: {}", e)))?;
+            match self.recv_datagram_traced() {
+                Ok(Some(dg)) => {
+                    self.count_drained_app_data(&dg);
+                    // The alert is the peer's verdict, whatever came before it
+                    if let Some((level, description)) = self.alert_in_datagram(&dg) {
+                        result = Err(TlsError::Alert { level, description });
+                        break;
+                    }
+                    Self::describe_datagram(&dg, &mut unread);
+                }
+                // The peer closed the connection: a clean close, not silence --
+                // unless it is the shutdown our own close_notify asked for.
+                Ok(None) => {
+                    if !self.sent_close_notify {
+                        result = Err(TlsError::Record(crate::tls::record::RecordError::Io(
+                            std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                "peer closed during a wait",
+                            ),
+                        )));
+                    }
+                    break;
+                }
+                Err(e) if is_timeout_error(&e) => {
+                    result = Err(TlsError::Timeout);
+                    break;
+                }
+                // The read timed out: nothing more came in the time allowed
+                Err(_) => break,
+            }
+        }
+        let _ = self
+            .framer
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        result?;
+        Self::require_nothing_unread("expected silence during the wait", unread)
+    }
+
     fn probe(&mut self, millis: u64) -> Result<(), TlsError> {
         self.flush()?;
         // A record left in the buffer from an earlier read (rare) is checked
@@ -2983,19 +3155,10 @@ impl TlsEndpoint for DtlsClient {
         // acknowledged like any other. The shim works through its input in
         // order, so every datagram it sent on account of what came before is
         // in hand by the time the acknowledgement is.
-        self.framer.advance_clock(0).map_err(|e| {
-            if is_timeout_error(&e) {
-                TlsError::Timeout
-            } else {
-                TlsError::Dtls(format!("expect silence: {}", e))
-            }
-        })?;
+        let acknowledged = self.framer.advance_clock(0);
         // What an earlier read left behind counts as well. Looking through it
         // for an alert uses it up.
-        let mut unread = self.pending_handshakes.len() + self.pending_records.len();
-        if let Some(err) = self.scan_pending_for_alert() {
-            return Err(err);
-        }
+        let mut unread = self.take_unread()?;
         while self.framer.has_pending_datagram() {
             let Ok(Some(dg)) = self.recv_datagram_traced() else {
                 break;
@@ -3003,15 +3166,23 @@ impl TlsEndpoint for DtlsClient {
             if let Some((level, description)) = self.alert_in_datagram(&dg) {
                 return Err(TlsError::Alert { level, description });
             }
-            unread += 1;
+            Self::describe_datagram(&dg, &mut unread);
         }
-        if unread != 0 {
-            return Err(TlsError::Dtls(format!(
-                "expected silence, but the peer sent something no step has read ({} unread)",
-                unread
-            )));
-        }
-        Ok(())
+        // A UUT that closed instead of acknowledging has given its answer:
+        // the alert, found above, or else the close itself.
+        acknowledged.map_err(|e| {
+            if is_timeout_error(&e) {
+                TlsError::Timeout
+            } else if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                TlsError::Record(crate::tls::record::RecordError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "peer closed before `expect silence`",
+                )))
+            } else {
+                TlsError::Dtls(format!("expect silence: {}", e))
+            }
+        })?;
+        Self::require_nothing_unread("expected silence", unread)
     }
 
     fn expect_retransmit(&mut self) -> Result<(), TlsError> {

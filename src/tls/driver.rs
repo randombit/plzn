@@ -118,8 +118,17 @@ pub trait TlsEndpoint {
     /// Probe: try to read for up to `millis` milliseconds. If
     /// data arrives (typically an alert), return Err with the
     /// alert. If the read times out (silence), return Ok.
-    /// Used for Bleichenbacher oracle detection.
+    /// This is the drain the runtime runs after a flow that succeeded, to
+    /// catch a deferred alert; what else a driver lets by here is its own
+    /// business (the runtime sorts the harmless leftovers from the rest).
     fn probe(&mut self, millis: u64) -> Result<(), TlsError>;
+    /// `wait N ms`: the peer must stay silent for that long. Anything it sent
+    /// that no step has read fails the step and is reported, an alert as the
+    /// alert. A driver whose `probe` is that strict already inherits it; the
+    /// DTLS 1.2 client's is not, so it has a `wait` of its own.
+    fn wait(&mut self, millis: u64) -> Result<(), TlsError> {
+        self.probe(millis)
+    }
     /// Write raw bytes directly to the transport, bypassing the
     /// TLS record layer entirely. Used for injecting malformed
     /// or crafted records.
@@ -643,6 +652,39 @@ pub(crate) fn capture_server_hello_field(
     }
 }
 
+impl Tls13Client {
+    /// `probe` and `wait`: read for `millis`, taking in the post-handshake
+    /// messages a TLS 1.3 server sends unasked (NewSessionTicket, KeyUpdate)
+    /// and failing on anything else. `surface_acks` makes a DTLS 1.3 ACK
+    /// count as anything else.
+    fn probe_for(&mut self, millis: u64, surface_acks: bool) -> Result<(), TlsError> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            let remaining = remaining.as_millis().max(1) as u64;
+            let result = if surface_acks {
+                self.records.probe_surfacing_acks(remaining)
+            } else {
+                self.records.probe(remaining)
+            };
+            while let Some(framed) = self.records.take_swallowed_nst() {
+                self.captured_nst = Some(decode_new_session_ticket_13_body(&framed[4..])?);
+            }
+            match result {
+                Err(RecordError::KeyUpdateReceived { framed }) => {
+                    let request = decode_key_update_body(&framed[4..])?;
+                    self.rotate_read_keys()?;
+                    self.key_update_response_pending |= request == 1;
+                }
+                other => return other.map_err(TlsError::from),
+            }
+        }
+    }
+}
+
 impl TlsEndpoint for Tls13Client {
     fn set_read_deadline(&mut self, deadline: Option<std::time::Instant>) -> Result<(), TlsError> {
         self.records
@@ -743,25 +785,13 @@ impl TlsEndpoint for Tls13Client {
         Some(self.early_data_accepted)
     }
     fn probe(&mut self, millis: u64) -> Result<(), TlsError> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(millis);
-        loop {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                return Ok(());
-            }
-            let result = self.records.probe(remaining.as_millis().max(1) as u64);
-            while let Some(framed) = self.records.take_swallowed_nst() {
-                self.captured_nst = Some(decode_new_session_ticket_13_body(&framed[4..])?);
-            }
-            match result {
-                Err(RecordError::KeyUpdateReceived { framed }) => {
-                    let request = decode_key_update_body(&framed[4..])?;
-                    self.rotate_read_keys()?;
-                    self.key_update_response_pending |= request == 1;
-                }
-                other => return other.map_err(TlsError::from),
-            }
-        }
+        self.probe_for(millis, false)
+    }
+    /// On DTLS 1.3 an ACK is something the peer sent, and a `wait` that is
+    /// there to show it sent nothing has to see it. The drain after a flow
+    /// (`probe`) leaves ACKs to the record layer as every other read does.
+    fn wait(&mut self, millis: u64) -> Result<(), TlsError> {
+        self.probe_for(millis, true)
     }
     fn write_raw(&mut self, data: &[u8]) -> Result<(), TlsError> {
         self.records.write_raw(data).map_err(TlsError::from)
@@ -1621,6 +1651,10 @@ pub enum TlsError {
     /// The peer exhausted its DTLS retransmission budget. This is distinct
     /// from an ordinary EOF so `expect timeout` can pin the terminal outcome.
     Timeout,
+    /// A `wait` or an `expect silence` found that the peer had sent something
+    /// no step read; the text says what. It is the peer's behaviour and not a
+    /// harness fault, so it can satisfy an `xfail`.
+    NotSilent(String),
     /// A `recv X { field: ... }` matcher didn't match the decoded
     /// message. This is a driver-initiated abort — the peer didn't
     /// misbehave, the test author's expectation did.
@@ -1709,6 +1743,7 @@ impl std::fmt::Display for TlsError {
                 write!(f, "peer alert level={} description={}", level, description)
             }
             TlsError::Timeout => write!(f, "DTLS retransmission timeout expired"),
+            TlsError::NotSilent(what) => write!(f, "{}", what),
             TlsError::MatcherFailed {
                 message,
                 field,

@@ -1213,8 +1213,12 @@ plzn tls "usage/robot-oracle-probe" {
 }
 ```
 
-`wait N ms` sleeps, then probes the socket. Silence passes; anything the peer
-sent fails the step and is reported. Here the static-RSA ClientKeyExchange has
+`wait N ms` reads for that long. Silence passes; anything the peer sent that
+no step has read fails the step and is reported, an alert as the alert. That
+includes what earlier steps took off the wire and left unread, a retransmitted
+flight, a HelloVerifyRequest and application data, so `wait` is the step for
+"this must draw no response". What is let by is listed under the DTLS steps
+below. Here the static-RSA ClientKeyExchange has
 been sent and a server that answered before Finished would be a Bleichenbacher
 oracle. (OpenSSL's shim reports the abandoned handshake as its own failure, so
 that backend is skipped; the ROBOT corpus files carry the full rationale.)
@@ -1622,7 +1626,7 @@ HelloVerifyRequest has to arrive.
 | `advance_clock 1s` (also `ns`, `us`, `ms`) | advance the shim's virtual retransmit clock and wait until timeout handling completes; emitted datagrams are buffered for the next receive step |
 | `expect next_timeout 1s` | require the UUT's currently reported remaining retransmission timeout to equal the duration exactly |
 | `expect no_timeout` | require that the UUT has no retransmission timer armed |
-| `expect silence` (server role, DTLS 1.2, syntax 1.2) | require that every datagram the UUT has sent was read by a receive step, and that it answers nothing plzn has sent since. No waiting is involved: the buffered flight is sent, then a clock advance of zero, and the shim acknowledges that only after dealing with everything before it. An alert found this way is reported as the alert. Needs a shim with a virtual clock, like `advance_clock` |
+| `expect silence` (server role, DTLS 1.2, syntax 1.2) | require that every datagram the UUT has sent was read by a receive step, and that it answers nothing plzn has sent since. No waiting is involved: the buffered flight is sent, then a clock advance of zero, and the shim acknowledges that only after dealing with everything before it. An alert found this way is reported as the alert, and a UUT that closed without one as the close. The report names what was unread. `wait N ms` asks the same thing over a stretch of wall-clock time and needs no virtual clock. Needs a shim with a virtual clock, like `advance_clock` |
 | `expect peer_restarts 1` (server role, DTLS 1.2, syntax 1.2) | require that the UUT has reported exactly this many peer restarts (RFC 6347 4.2.8) since the connection began. The buffered flight is sent first, and the shim answers once it has dealt with everything sent before, so the count is the one after the step above. Sets `requires.peer_restarts`: a shim whose library does not report restarts SKIPs |
 | `set_timeout 250ms` | rescale the UUT's live timeout schedule, preserving the current backoff level; OpenSSL and BoringSSL (Botan has no live setter API and SKIPs) |
 | `set_mtu 512` | DTLS 1.3: change the UUT's live path MTU before a retransmission |
@@ -1669,11 +1673,34 @@ HelloVerifyRequest has to arrive.
 | `rotate_cookie_secret` (server role) | tell the shim server to rotate its DTLS cookie secret (a runtime control frame); a cookie it issued earlier stops verifying, so the client must answer a fresh HelloVerifyRequest (RFC 6347 4.2.1) |
 | `send alert warning/no_renegotiation` | an alert record under the current keys, without closing (both roles, TLS and DTLS) |
 
-`wait` on the DTLS server side fails on any datagram except a close_notify
-warning (a clean close in progress); a peer that closes the connection during a
-`wait` is reported as a clean close (`expect close`), unless plzn itself sent
-close_notify first. `send AppData` / `recv AppData` use the same random-data
-request/response protocol in both DTLS roles.
+`wait` fails on anything the peer sent that no step has read, in both roles. A
+peer that closes the connection during a `wait` is reported as a clean close
+(`expect close`), unless plzn itself sent close_notify first. The exceptions
+are the things a peer may send unasked:
+
+| connection | let by during a `wait` |
+|---|---|
+| TLS, either role | a post-handshake NewSessionTicket (counted for `assert new_session_tickets`) or KeyUpdate (the read keys follow it) |
+| DTLS 1.2, `uut client` | a close_notify warning (a clean close in progress) |
+| DTLS 1.2, `uut server` | nothing: a retransmitted flight, a HelloVerifyRequest or application data fails the step. Application data still counts for `assert app_data_records` |
+| DTLS 1.3, `uut client` | an ACK, as well as what TLS 1.3 lets by |
+| DTLS 1.3, `uut server` | what TLS 1.3 lets by. An ACK fails the step |
+
+A `wait` runs on the wall clock. A UUT whose retransmission timer does too
+(LibreSSL, GnuTLS) will retransmit into a `wait` that outlasts the timer, and
+that fails the step like any other response; on a virtual clock nothing fires
+unless the flow advances it. `expect silence` asks the same question without
+waiting, by way of the virtual clock, so it needs a shim that has one. Where
+the answer the UUT owes is a retransmission, read it with `expect_retransmit`
+and put the `wait` after it.
+
+The drain plzn runs after a flow that succeeded is not a `wait`. With a DTLS
+1.2 `uut server` it looks only for a deferred alert or a close, and a late
+retransmission or reply goes by; a flow that has to end in silence ends with
+a `wait`.
+
+`send AppData` / `recv AppData` use the same random-data request/response
+protocol in both DTLS roles.
 
 A flow that uses timer controls sets `requires.virtual_clock`. Both shims
 honour it: Botan runs its DTLS timer on the shim's monotonic clock and exposes
@@ -1887,7 +1914,7 @@ server issues and renews tickets on every connection (see "Sessions").
 | `renegotiate [resumed] [insecure] [{ ClientHello overrides / +ext / -ext }]` | TLS 1.0-1.2, DTLS 1.2 | drive a second handshake (client-initiated in `uut server`, HelloRequest in `uut client`); `resumed` requires abbreviated legacy-TLS resumption using the established session ID or ticket, the optional block customizes the ClientHello, and `insecure` omits renegotiation_info |
 | `recv HelloRequest` | TLS 1.0-1.2, `uut server` | read a server HelloRequest asking plzn's client to renegotiate; answer with `renegotiate` or `send alert warning/no_renegotiation` |
 | `begin_renegotiation` | TLS 1.0-1.2 client, DTLS 1.2 | start a renegotiation the flow then drives message by message (`send ClientHello` ... `recv Finished`), with app data and held fragments in between; later declarations shape the second handshake only |
-| `wait N ms` | both | sleep, then fail if the peer sent anything |
+| `wait N ms` | both | read for that long; fail if the peer has sent anything no step read (exceptions in the DTLS section) |
 | `repeat N { steps }` | both | the block N times over (0..4096; N may be a matrix variable), unrolled at lowering; nests with `coalesce` |
 | `send alert level/code` | both | an alert record under the current keys, no close (every TLS and DTLS driver, both roles) |
 | `close [alert level/code]` | both | close, optionally sending an alert first |

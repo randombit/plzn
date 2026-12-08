@@ -373,10 +373,12 @@ fn dtls12_stale_flight_matrix_covers_both_roles_and_every_flight() {
 
     let required = BTreeSet::from([
         "dtls12/server-ignores-stale-initial-client-hello-after-cookie-exchange".to_owned(),
+        "dtls12/server-replays-flight-for-stale-initial-client-hello-after-cookie-exchange"
+            .to_owned(),
         "dtls12/client-ignores-stale-hello-verify-request-after-server-flight".to_owned(),
         "dtls12/server-ignores-stale-cookie-client-hello-after-finished".to_owned(),
         "dtls12/client-ignores-stale-server-handshake-after-server-finished".to_owned(),
-        "dtls12/server-ignores-stale-client-finished-after-application-data".to_owned(),
+        "dtls12/server-answers-stale-client-finished-after-application-data".to_owned(),
         "dtls12/client-ignores-stale-server-finished-after-application-data".to_owned(),
     ]);
 

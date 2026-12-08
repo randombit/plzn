@@ -576,8 +576,14 @@ above. It sends under the current record keys without advancing handshake
 state. `close reset` requests an abortive transport close.
 
 `wait N ms` is a silence check: it waits for the specified nonnegative number
-of milliseconds and probes for unexpected peer traffic. It is not an
-unconditional sleep and is distinct from a DTLS virtual-clock advance.
+of milliseconds and fails if the peer has sent anything that no step read,
+whether it arrives during the wait or was left unread before it. An alert is
+reported as the alert and a close as the close; anything else fails the step
+and the report names it. It is not an unconditional sleep and is distinct from
+a DTLS virtual-clock advance. What a peer may send unasked at any time is let
+by: a TLS 1.3 NewSessionTicket or KeyUpdate, a close_notify warning from a DTLS
+1.2 client, and an ACK from a DTLS 1.3 client. `expect silence` checks the same
+thing at once, without waiting; that is the one difference between the two.
 
 ### Repetition, buffering, and renegotiation
 

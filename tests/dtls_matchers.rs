@@ -242,6 +242,65 @@ fn expect_silence_sees_what_no_step_has_read() {
 }
 
 #[test]
+fn wait_fails_on_what_the_peer_sends() {
+    if ShimKind::Botan.binary_path().is_none() {
+        eprintln!("SKIP: botan shim not built");
+        return;
+    }
+    let case = |flow: &str| {
+        format!(
+            "plzn tls \"dtls-matchers/wait\" {{\n  syntax 1.0\n  chain: [ecdsa_p256]\n  \
+             uut server {{ versions: [dtls12] }}\n  \
+             peer {{ capabilities: [ecdhe_ecdsa, aes128_gcm_sha256] }}\n  \
+             {flow}\n  expect ok\n}}\n"
+        )
+    };
+
+    // A server with nothing to say stays quiet through a wait, before and
+    // after an application data round trip.
+    let ok = run_case(
+        "wait-holds",
+        &case(
+            "flow handshake {\n    wait 100ms\n    send AppData\n    recv AppData\n    \
+             wait 100ms\n  }",
+        ),
+    );
+    assert!(ok.contains("[PASS]"), "a quiet wait should pass:\n{}", ok);
+
+    // A retransmitted final flight is answered with the server's own (RFC
+    // 6347 4.2.4). A wait that let that by would show nothing about a server
+    // that is meant to stay quiet.
+    let bad = run_case(
+        "wait-retransmission",
+        &case("flow handshake {\n    retransmit_flight\n    wait 200ms\n  }"),
+    );
+    assert!(
+        bad.contains("[FAIL]"),
+        "a retransmission should fail a wait:\n{bad}"
+    );
+    assert!(
+        bad.contains(
+            "expected silence during the wait, but the peer sent something no step has read"
+        ) && bad.contains("ChangeCipherSpec"),
+        "failure must say what came:\n{bad}"
+    );
+
+    // What was already off the wire and unread when the wait began counts too
+    let bad = run_case(
+        "wait-unread",
+        &case(
+            "flow {\n    send ClientHello\n    recv HelloVerifyRequest\n    send ClientHello\n    \
+             recv ServerHello\n    wait 100ms\n  }",
+        ),
+    );
+    assert!(bad.contains("[FAIL]"), "unread records should fail:\n{bad}");
+    assert!(
+        bad.contains("ServerHelloDone (message_seq"),
+        "failure must name the unread messages:\n{bad}"
+    );
+}
+
+#[test]
 fn dtls_server_applies_client_hello_matchers() {
     if ShimKind::Botan.binary_path().is_none() {
         eprintln!("SKIP: botan shim not built");

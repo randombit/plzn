@@ -2117,6 +2117,20 @@ impl RecordLayer {
         self.transport.close_reset()
     }
 
+    /// `probe` for a `wait` on a DTLS 1.3 connection: an ACK the peer sends is
+    /// handed up like any other record it was not asked for, and so fails the
+    /// probe. Elsewhere ACKs are record-layer business and are consumed.
+    pub fn probe_surfacing_acks(&mut self, millis: u64) -> Result<(), RecordError> {
+        if let Some(state) = self.dtls13.as_mut() {
+            state.surface_ack = true;
+        }
+        let result = self.probe(millis);
+        if let Some(state) = self.dtls13.as_mut() {
+            state.surface_ack = false;
+        }
+        result
+    }
+
     /// Probe: temporarily set the read timeout to `millis`
     /// milliseconds, drain post-handshake records until the deadline. If the read times
     /// out (WouldBlock/TimedOut), return Ok — the peer was

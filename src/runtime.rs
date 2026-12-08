@@ -1084,7 +1084,7 @@ fn execute_step(
             None => client.close(),
         },
         Step::RecvAlert { level, code, .. } => client.recv_alert(*level, *code),
-        Step::Wait { millis, .. } => client.probe(*millis),
+        Step::Wait { millis, .. } => client.wait(*millis),
         Step::AdvanceClock { nanos, .. } => client.advance_clock(*nanos),
         Step::ExpectNextTimeout { nanos, .. } => client.expect_next_timeout(Some(*nanos)),
         Step::ExpectNoTimeout { .. } => client.expect_next_timeout(None),
@@ -1154,6 +1154,7 @@ fn protocol_verdict(error: &TlsError) -> bool {
             | TlsError::FinishedMismatch
             | TlsError::SignatureVerificationFailed
             | TlsError::UnexpectedHandshake { .. }
+            | TlsError::NotSilent(_)
             | TlsError::ServerChoseUnsupportedSuite(_)
             | TlsError::ServerChoseUnofferedSuite(_)
             | TlsError::ServerChoseUnsupportedSigScheme(_)
