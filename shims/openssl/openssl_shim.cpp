@@ -449,14 +449,23 @@ const char* iana_sigalg_to_name(uint16_t id) {
          return "rsa_pss_pss_sha384";
       case 0x080B:
          return "rsa_pss_pss_sha512";
+      case 0x081A:
+         return "ecdsa_brainpoolP256r1tls13_sha256";
+      case 0x081B:
+         return "ecdsa_brainpoolP384r1tls13_sha384";
+      case 0x081C:
+         return "ecdsa_brainpoolP512r1tls13_sha512";
       case 0x0904:
          return "mldsa44";
       case 0x0905:
          return "mldsa65";
       case 0x0906:
          return "mldsa87";
-      default:
-         throw std::runtime_error("unsupported sigalg code 0x" + std::to_string(id));
+      default: {
+         char buf[8];
+         std::snprintf(buf, sizeof(buf), "0x%04x", id);
+         throw std::runtime_error(std::string("unsupported sigalg code ") + buf);
+      }
    }
 }
 
