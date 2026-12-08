@@ -1,0 +1,55 @@
+# RFC 6347 4.2.4 has an endpoint send its flight again when the peer
+# retransmits the flight before it. That cue costs the peer one datagram, so
+# what it can draw has limits, and the two cases here are on either side of
+# them.
+
+# The handshake is over and the server's final flight keeps getting lost. Each
+# retransmission of the client's final flight carries a Finished under the
+# new epoch, which only the client could have made, so the server answers
+# every one for as long as the association lasts. The retransmission limit is
+# for flights nobody has acknowledged and does not apply: eight are answered
+# here on a limit of two.
+plzn tls "dtls12/server-keeps-answering-retransmitted-final-flight" {
+  syntax 1.2
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_max_retransmissions: 2
+  }
+  flow handshake {
+    repeat 8 {
+      retransmit_flight
+      expect_retransmit
+    }
+    expect silence
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# The server has sent its flight and the client never gets further than
+# retransmitting its ClientHello, a little sooner each time than the server's
+# timer would fire. If each cue started the timer afresh it would never
+# expire, and an unauthenticated datagram a second would hold the handshake
+# open for good. The timer keeps its own time and the server gives up.
+plzn tls "dtls12/server-gives-up-while-client-hello-is-retransmitted" {
+  syntax 1.0
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    initial_timeout_ms: 1000
+    dtls_max_timeout_ms: 1000
+    dtls_max_retransmissions: 3
+  }
+  flow handshake after recv ServerHelloDone {
+    repeat 12 {
+      advance_clock 900ms
+      retransmit_flight
+      discard_flight
+    }
+  }
+  expect timeout
+}

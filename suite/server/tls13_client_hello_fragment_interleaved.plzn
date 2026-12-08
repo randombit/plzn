@@ -1,0 +1,84 @@
+# RFC 8446 5.1: a handshake message split over several records has no record
+# of another type between its parts. Here the message is the ClientHello, cut
+# after 100 bytes, and the rest is never sent: the server has to answer the
+# record that follows the first part.
+
+# A ChangeCipherSpec. The one TLS 1.3 has a server drop is allowed only once
+# a whole ClientHello has arrived, so this one is refused on either count.
+plzn tls "server/tls13-client-hello-fragment-then-ccs" {
+  syntax 1.0
+  rfc 8446 section 5.1
+  chain: [default]
+  uut server {
+    versions: [tls13]
+  }
+  flow handshake until send ClientHello {
+    send ClientHello @ fragment 100 hold
+    send record 20 raw "01"
+    recv ServerHello
+  }
+  expect alert fatal/unexpected_message
+  # Go closes without an alert on any record that is neither a handshake
+  # message nor an alert while no version has been negotiated: to it the
+  # peer does not look like a TLS client.
+  expect close if go
+  expect close if rustls
+}
+
+# A warning alert, no_renegotiation. Until a ClientHello has been read the
+# server does not know which version it is speaking, and a TLS 1.2 server may
+# ignore this alert, so there are two courses. This case has the servers that
+# refuse it.
+plzn tls "server/tls13-client-hello-fragment-then-warning-alert" {
+  syntax 1.0
+  rfc 8446 section 5.1
+  chain: [default]
+  uut server {
+    versions: [tls13]
+  }
+  skip boringssl "ignores a warning alert until a version is negotiated; see server/tls13-client-hello-fragment-then-warning-alert-ignored"
+  skip go "ignores a warning alert until a version is negotiated; see server/tls13-client-hello-fragment-then-warning-alert-ignored"
+  flow handshake until send ClientHello {
+    send ClientHello @ fragment 100 hold
+    send record 21 raw "0164"
+    recv ServerHello
+  }
+  expect alert fatal/unexpected_message
+  # LibreSSL objects to the alert: its TLS 1.3 record layer takes no
+  # warning but close_notify and user_canceled.
+  expect alert fatal/illegal_parameter if libressl
+  expect close if rustls
+}
+
+# The servers that ignore the alert: the rest of the ClientHello follows and
+# the handshake completes.
+plzn tls "server/tls13-client-hello-fragment-then-warning-alert-ignored" {
+  syntax 1.0
+  rfc 8446 section 5.1
+  chain: [default]
+  uut server {
+    versions: [tls13]
+  }
+  skip botan "refuses the alert; see server/tls13-client-hello-fragment-then-warning-alert"
+  skip openssl "refuses the alert; see server/tls13-client-hello-fragment-then-warning-alert"
+  skip libressl "refuses the alert; see server/tls13-client-hello-fragment-then-warning-alert"
+  skip rustls "refuses the alert; see server/tls13-client-hello-fragment-then-warning-alert"
+  skip gnutls "refuses the alert; see server/tls13-client-hello-fragment-then-warning-alert"
+  skip wolfssl "refuses the alert; see server/tls13-client-hello-fragment-then-warning-alert"
+  flow handshake until send ClientHello {
+    atomic {
+      send ClientHello @ fragment 100 hold
+      send record 21 raw "0164"
+      flush_fragment
+    }
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

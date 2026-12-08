@@ -1,0 +1,55 @@
+# A NewSessionTicket may carry a ticket of 65,535 bytes. The session_ticket
+# extension that would offer it again has room for 65,535 bytes of ticket
+# too, but the ClientHello's extension block as a whole does not: the ticket
+# with its four-byte extension header is already over. A client that kept
+# such a ticket must leave it out of its next ClientHello and connect anyway.
+# The ticket arrives in records of 16,000 bytes, and the handshake message
+# limit is lifted so that the client takes it.
+plzn tls "client/tls12-oversized-session-ticket-is-not-offered" {
+  syntax 1.0
+  rfc 5077 section 3.3
+  chain: [default]
+  uut client {
+    versions: [tls12]
+    max_handshake_message_size: 0
+  }
+  peer { capabilities: [session_ticket] }
+
+  session initial {
+    flow {
+      recv ClientHello { has_ext: session_ticket }
+      send ServerHello
+      send Certificate
+      send ServerKeyExchange
+      send ServerHelloDone
+      recv ClientKeyExchange
+      recv ChangeCipherSpec
+      recv Finished
+      send NewSessionTicket { ticket: 0xab * 65535 } @ fragment 16000
+      send ChangeCipherSpec
+      send Finished
+      send AppData
+      recv AppData
+      close alert warning/close_notify
+    }
+    expect ok
+  }
+
+  session later {
+    flow {
+      recv ClientHello { ext session_ticket == raw "" }
+      send ServerHello
+      send Certificate
+      send ServerKeyExchange
+      send ServerHelloDone
+      recv ClientKeyExchange
+      recv ChangeCipherSpec
+      recv Finished
+      send ChangeCipherSpec
+      send Finished
+      send AppData
+      recv AppData
+    }
+    expect ok
+  }
+}
