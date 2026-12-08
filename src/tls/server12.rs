@@ -336,6 +336,17 @@ impl Tls12Server {
         use HandshakeStep as HS;
         use MessageKind as MK;
         self.ensure_init();
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Tls,
+            crate::tls::record::TlsVersion::Tls12,
+            false,
+            *step,
+        ) {
+            return Err(TlsError::Internal(
+                "unsupported handshake step for TLS 1.2 server",
+            ));
+        }
         match step {
             HS::Recv(MK::ClientHello) => {
                 // A ClientHello after a completed handshake is a client-initiated

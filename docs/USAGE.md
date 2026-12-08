@@ -15,7 +15,12 @@ when formatting.
 
 1. Write a `.plzn` file
 2. `plzn fmt file.plzn` -- apply canonical whitespace formatting
-3. `plzn lint file.plzn` -- parse + schema check, instant, no network
+3. `plzn lint file.plzn` -- parse + schema check, instant, no network. It
+   also refuses a step the driver for the test's protocol, version and role
+   has no code for (`recv HelloVerifyRequest` in a TLS flow, `restart` with
+   `uut client`, `send KeyUpdate` before TLS 1.3), so a flow that lints is
+   one plzn can run; a step taken in the wrong state is still a run-time
+   failure
 4. `plzn run --shim shims/build/botan_shim file.plzn` -- or pass any compatible shim executable
 5. Read the output and iterate
 

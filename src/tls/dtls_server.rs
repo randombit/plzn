@@ -2202,6 +2202,18 @@ impl TlsEndpoint for DtlsServer {
     }
     fn do_handshake_step(&mut self, step: &crate::ir::HandshakeStep) -> Result<(), TlsError> {
         use crate::ir::HandshakeStep::{Recv, Send};
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Dtls,
+            crate::tls::record::TlsVersion::Tls12,
+            false,
+            *step,
+        ) {
+            return Err(TlsError::Dtls(format!(
+                "unsupported DTLS server step: {:?}",
+                step
+            )));
+        }
         match step {
             // A ClientHello after a completed handshake is a client-initiated
             // renegotiation (RFC 5246 7.4.1.2): the second handshake runs under
@@ -2245,7 +2257,7 @@ impl TlsEndpoint for DtlsServer {
                 }
             }
             other => Err(TlsError::Dtls(format!(
-                "unsupported DTLS server step: {:?}",
+                "ir::driver_runs lists {:?}, which the DTLS server has no code for",
                 other
             ))),
         }
@@ -2432,6 +2444,10 @@ impl TlsEndpoint for DtlsServer {
         self.expect_retransmit_impl(false)
     }
     fn dtls_op(&mut self, op: &DtlsOp) -> Result<(), TlsError> {
+        // `lower` refuses the same operations by the same list.
+        if let Some(why) = crate::ir::dtls12_driver_refuses_op(false, op) {
+            return Err(TlsError::Dtls(format!("`{}` {why}", op.keyword())));
+        }
         match op {
             DtlsOp::DiscardFlight => {
                 self.flush()?;

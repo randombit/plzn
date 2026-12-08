@@ -2405,6 +2405,17 @@ impl Tls12Client {
     pub fn do_handshake_step(&mut self, step: &crate::ir::HandshakeStep) -> Result<(), TlsError> {
         use crate::ir::{HandshakeStep as HS, MessageKind as MK};
         self.ensure_init();
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Tls,
+            crate::tls::record::TlsVersion::Tls12,
+            true,
+            *step,
+        ) {
+            return Err(TlsError::Internal(
+                "unsupported handshake step for TLS 1.2 client",
+            ));
+        }
         match step {
             HS::Send(MK::ClientHello) => self.send_client_hello(),
             HS::Send(MK::Certificate) => self.send_client_certificate(),
@@ -4609,6 +4620,17 @@ impl Tls13Client {
     pub fn do_handshake_step(&mut self, step: &crate::ir::HandshakeStep) -> Result<(), TlsError> {
         use crate::ir::{HandshakeStep as HS, MessageKind as MK};
         self.ensure_init();
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Tls,
+            crate::tls::record::TlsVersion::Tls13,
+            true,
+            *step,
+        ) {
+            return Err(TlsError::Internal(
+                "unsupported handshake step for TLS 1.3 client",
+            ));
+        }
         match step {
             HS::Send(MK::ClientHello) => {
                 if self.hrr_requested_group.is_some() || self.hrr_cookie.is_some() {

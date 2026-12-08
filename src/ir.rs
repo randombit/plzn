@@ -2859,6 +2859,213 @@ impl MessageConfig {
     }
 }
 
+/// The handshake steps each of plzn's six drivers has code for. `lower`
+/// refuses any other, so a flow that lints is one its driver can run, and the
+/// drivers refuse them by the same list. A step listed here can still fail in
+/// a state the driver does not take it in; that is a run-time matter.
+///
+/// The driver is chosen by protocol, version and role (`build_endpoint`):
+/// DTLS 1.2 has its own pair, TLS 1.0 to 1.2 share one, and TLS 1.3 and
+/// DTLS 1.3 share one.
+pub fn driver_runs(
+    protocol: Protocol,
+    version: TlsVersion,
+    plzn_is_client: bool,
+    step: HandshakeStep,
+) -> bool {
+    use HandshakeStep::{Recv, Send};
+    use MessageKind as M;
+    let tls13 = version == TlsVersion::Tls13;
+    let dtls12 = protocol == Protocol::Dtls && !tls13;
+    match (dtls12, tls13, plzn_is_client) {
+        (true, _, true) => matches!(
+            step,
+            Send(
+                M::ClientHello
+                    | M::Certificate
+                    | M::ClientKeyExchange
+                    | M::CertificateVerify
+                    | M::ChangeCipherSpec
+                    | M::Finished
+            ) | Recv(
+                M::HelloVerifyRequest
+                    | M::ServerHello
+                    | M::Certificate
+                    | M::CertificateStatus
+                    | M::ServerKeyExchange
+                    | M::CertificateRequest
+                    | M::ServerHelloDone
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::NewSessionTicket
+                    | M::HelloRequest
+            )
+        ),
+        (true, _, false) => matches!(
+            step,
+            Recv(
+                M::ClientHello
+                    | M::Certificate
+                    | M::ClientKeyExchange
+                    | M::CertificateVerify
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::Alert
+            ) | Send(
+                M::HelloVerifyRequest
+                    | M::ServerHello
+                    | M::Certificate
+                    | M::CertificateStatus
+                    | M::ServerKeyExchange
+                    | M::CertificateRequest
+                    | M::ServerHelloDone
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::NewSessionTicket
+                    | M::HelloRequest
+            )
+        ),
+        (false, false, true) => matches!(
+            step,
+            Send(
+                M::ClientHello
+                    | M::Certificate
+                    | M::ClientKeyExchange
+                    | M::CertificateVerify
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::Heartbeat
+            ) | Recv(
+                M::ServerHello
+                    | M::Certificate
+                    | M::CertificateStatus
+                    | M::ServerKeyExchange
+                    | M::CertificateRequest
+                    | M::ServerHelloDone
+                    | M::NewSessionTicket
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::HelloRequest
+                    | M::Heartbeat
+            )
+        ),
+        (false, false, false) => matches!(
+            step,
+            Recv(
+                M::ClientHello
+                    | M::Certificate
+                    | M::ClientKeyExchange
+                    | M::CertificateVerify
+                    | M::ChangeCipherSpec
+                    | M::Finished
+            ) | Send(
+                M::ServerHello
+                    | M::Certificate
+                    | M::CertificateStatus
+                    | M::ServerKeyExchange
+                    | M::CertificateRequest
+                    | M::ServerHelloDone
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::NewSessionTicket
+                    | M::HelloRequest
+                    | M::Heartbeat
+            )
+        ),
+        // ClientKeyExchange, ServerKeyExchange, ServerHelloDone and a received
+        // ChangeCipherSpec are the TLS 1.2 handshake this client follows when
+        // a server answers its TLS 1.3 hello with an older version.
+        (false, true, true) => matches!(
+            step,
+            Send(
+                M::ClientHello
+                    | M::EndOfEarlyData
+                    | M::Certificate
+                    | M::CompressedCertificate
+                    | M::CertificateVerify
+                    | M::ClientKeyExchange
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::Heartbeat
+            ) | Recv(
+                M::HelloRetryRequest
+                    | M::ServerHello
+                    | M::EncryptedExtensions
+                    | M::CertificateRequest
+                    | M::Certificate
+                    | M::CompressedCertificate
+                    | M::CertificateVerify
+                    | M::ServerKeyExchange
+                    | M::ServerHelloDone
+                    | M::NewSessionTicket
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::Heartbeat
+            )
+        ),
+        (false, true, false) => matches!(
+            step,
+            Recv(
+                M::ClientHello
+                    | M::Certificate
+                    | M::CertificateVerify
+                    | M::Finished
+                    | M::EndOfEarlyData
+                    | M::Alert
+            ) | Send(
+                M::HelloVerifyRequest
+                    | M::HelloRetryRequest
+                    | M::ServerHello
+                    | M::EncryptedExtensions
+                    | M::Certificate
+                    | M::CompressedCertificate
+                    | M::CertificateRequest
+                    | M::CertificateVerify
+                    | M::Finished
+                    | M::NewSessionTicket
+                    | M::ChangeCipherSpec
+                    | M::Heartbeat
+            )
+        ),
+    }
+}
+
+/// The name of the driver [`driver_runs`] speaks for, for diagnostics.
+pub fn driver_name(protocol: Protocol, version: TlsVersion, plzn_is_client: bool) -> String {
+    let role = if plzn_is_client { "client" } else { "server" };
+    let stack = match (protocol == Protocol::Dtls, version == TlsVersion::Tls13) {
+        (true, false) => "DTLS 1.2",
+        (true, true) => "DTLS 1.3",
+        (false, true) => "TLS 1.3",
+        (false, false) => "TLS 1.2",
+    };
+    format!("{stack} {role}")
+}
+
+/// Why a DTLS 1.2 driver cannot run a flight operation, or `None` when it
+/// can. Same purpose as [`dtls12_driver_runs`].
+pub fn dtls12_driver_refuses_op(plzn_is_client: bool, op: &DtlsOp) -> Option<&'static str> {
+    match op {
+        DtlsOp::SuppressAck
+        | DtlsOp::SetMtu(_)
+        | DtlsOp::SendAck { .. }
+        | DtlsOp::ExpectAck
+        | DtlsOp::SendPreviousEpochFinished
+        | DtlsOp::RetransmitPreviousEpochFinished => Some("needs DTLS 1.3"),
+        DtlsOp::HvrFlood { .. } if plzn_is_client => {
+            Some("is a step of plzn's DTLS server; it needs `uut client`")
+        }
+        DtlsOp::BeginRenegotiation if !plzn_is_client => Some(
+            "is a step of plzn's DTLS client; with `uut client`, `send HelloRequest` opens a \
+             renegotiation",
+        ),
+        DtlsOp::Restart | DtlsOp::RestartResuming if !plzn_is_client => {
+            Some("is a step of plzn's DTLS client; it needs `uut server`")
+        }
+        _ => None,
+    }
+}
+
 impl HandshakeStep {
     pub fn message_name(self) -> &'static str {
         match self {

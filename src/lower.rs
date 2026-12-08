@@ -2709,6 +2709,82 @@ fn lower_with_binding(
     // so today this always resolves to "localhost".)
     let server_name = "localhost".to_string();
 
+    // Each driver runs a fixed set of steps. A step outside it would lint and
+    // then fail at run time as unsupported.
+    {
+        let plzn_is_client = subject == Subject::Server;
+        let dtls12 = protocol == ir::Protocol::Dtls && version != TlsVersion::Tls13;
+        let driver = ir::driver_name(protocol, version, plzn_is_client);
+        for step in &steps {
+            match step {
+                Step::HandshakeSteps {
+                    steps: handshake,
+                    span,
+                    ..
+                } => {
+                    for h in handshake {
+                        if !ir::driver_runs(protocol, version, plzn_is_client, *h) {
+                            errors.push(LowerError {
+                                span: *span,
+                                message: format!(
+                                    "`{} {}` is not a step plzn's {driver} runs",
+                                    if h.is_send() { "send" } else { "recv" },
+                                    h.message_name(),
+                                ),
+                            });
+                        }
+                    }
+                }
+                Step::Dtls { op, span } if dtls12 => {
+                    if let Some(why) = ir::dtls12_driver_refuses_op(plzn_is_client, op) {
+                        errors.push(LowerError {
+                            span: *span,
+                            message: format!("`{}` {why}", op.keyword()),
+                        });
+                    }
+                }
+                Step::SendKeyUpdate { span, .. } | Step::RecvKeyUpdate { span, .. }
+                    if version != TlsVersion::Tls13 =>
+                {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "KeyUpdate is a TLS 1.3 message; earlier versions have none"
+                            .into(),
+                    });
+                }
+                Step::RecvAlert { span, .. } if dtls12 => {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: format!(
+                            "`recv alert` is not a step plzn's {driver} runs; an alert that \
+                             ends the test is `expect alert LEVEL/DESCRIPTION`"
+                        ),
+                    });
+                }
+                Step::SendEarlyData { span, .. } if !plzn_is_client => {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "`send EarlyData` is a step of plzn's client; it needs \
+                                  `uut server`"
+                            .into(),
+                    });
+                }
+                Step::RecvEarlyData { span, .. } if plzn_is_client => {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "`recv EarlyData` is a step of plzn's server; it needs \
+                                  `uut client`"
+                            .into(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+    }
+
     // Enforce: if any expectation (default or override) is `ok`, the flow must
     // end with an operation that proves the claimed property. A terminal,
     // explicit receive matcher is sufficient for a conformance check that is

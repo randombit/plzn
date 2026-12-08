@@ -381,6 +381,17 @@ impl Tls13Server {
         use HandshakeStep as HS;
         use MessageKind as MK;
         self.ensure_init();
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Tls,
+            crate::tls::record::TlsVersion::Tls13,
+            false,
+            *step,
+        ) {
+            return Err(TlsError::Internal(
+                "unsupported handshake step for TLS 1.3 server",
+            ));
+        }
         match step {
             HS::Recv(MK::ClientHello) => self.recv_client_hello(),
             HS::Send(MK::HelloVerifyRequest) => self.send_legacy_hello_verify_request(),

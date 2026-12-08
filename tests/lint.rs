@@ -1863,7 +1863,7 @@ plzn tls "dtls/frag-server" {
     send ServerKeyExchange @ overlap_mismatch 8
     send Certificate @ type_mismatch 8
     send ServerHelloDone @ offset_overflow
-    send ClientKeyExchange @ fragment_length_mismatch 8
+    send ServerKeyExchange @ fragment_length_mismatch 8
     future_seq_first
     pack_replayed_flight 1
     interleave_flight
@@ -4233,7 +4233,6 @@ plzn tls "early-data/steps" {
   flow {
     send ClientHello
     send EarlyData { size: 17 }
-    recv EarlyData { size: 23 }
     send EndOfEarlyData
     close
   }
@@ -4249,8 +4248,25 @@ plzn tls "early-data/steps" {
             .iter()
             .any(|step| matches!(step, plzn::ir::Step::SendEarlyData { size: 17, .. }))
     );
+    // Early data travels from the client, so plzn reads it as the server.
+    let server_src = r#"
+plzn tls "early-data/steps-read" {
+  syntax 1.0
+  chain: [default]
+  uut client { versions: [tls13] }
+  flow {
+    recv ClientHello
+    recv EarlyData { size: 23 }
+    close
+  }
+  expect close
+}
+"#;
+    let tokens = plzn::lex::lex(server_src).expect("lex");
+    let file = plzn::parse::parse(&tokens).expect("parse");
+    let server_program = plzn::lower::lower(&file.tests[0]).expect("lower").remove(0);
     assert!(
-        program
+        server_program
             .steps
             .iter()
             .any(|step| matches!(step, plzn::ir::Step::RecvEarlyData { size: Some(23), .. }))
@@ -5474,6 +5490,179 @@ fn app_data_record_length_matcher_is_tls_only() {
     );
     let unknown = lint_err(&case("tls13", "padding: 4"));
     assert!(unknown.contains("padding"), "{unknown}");
+}
+
+/// A flow that lints is one its driver has code for: a step the driver for
+/// that protocol, version and role cannot run is refused when lowering, not
+/// reported as unsupported in the middle of a run.
+#[test]
+fn steps_a_driver_cannot_run_are_refused() {
+    let case = |role: &str, version: &str, steps: &str| {
+        format!(
+            "plzn tls \"capability/step\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut {role} {{\n    versions: [{version}]\n  }}\n  flow {{\n{steps}  }}\n  \
+             expect close\n}}\n"
+        )
+    };
+    let refused = [
+        // Handshake messages that travel the other way, or belong to another
+        // version, or that the driver only sends.
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    recv EncryptedExtensions\n",
+            "`recv EncryptedExtensions` is not a step plzn's DTLS 1.2 client runs",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    recv HelloRequest\n",
+            "`recv HelloRequest` is not a step plzn's DTLS 1.2 server runs",
+        ),
+        (
+            "server",
+            "tls12",
+            "    send ClientHello\n    recv HelloVerifyRequest\n",
+            "`recv HelloVerifyRequest` is not a step plzn's TLS 1.2 client runs",
+        ),
+        (
+            "client",
+            "tls12",
+            "    recv ClientHello\n    send EncryptedExtensions\n",
+            "`send EncryptedExtensions` is not a step plzn's TLS 1.2 server runs",
+        ),
+        (
+            "server",
+            "tls13",
+            "    send ClientHello\n    send ServerHello\n",
+            "`send ServerHello` is not a step plzn's TLS 1.3 client runs",
+        ),
+        (
+            "client",
+            "tls13",
+            "    recv ClientHello\n    recv NewSessionTicket\n",
+            "`recv NewSessionTicket` is not a step plzn's TLS 1.3 server runs",
+        ),
+        (
+            "client",
+            "dtls13",
+            "    recv ClientHello\n    recv ChangeCipherSpec\n",
+            "`recv ChangeCipherSpec` is not a step plzn's DTLS 1.3 server runs",
+        ),
+        // Flight operations of the other role or the other DTLS version.
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    hvr_flood 4 max_answers 2\n",
+            "is a step of plzn's DTLS server; it needs `uut client`",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    restart\n",
+            "`restart` is a step of plzn's DTLS client; it needs `uut server`",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    begin_renegotiation\n",
+            "`send HelloRequest` opens a renegotiation",
+        ),
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    set_mtu 500\n",
+            "`set_mtu 500` needs DTLS 1.3",
+        ),
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    suppress_ack\n",
+            "`suppress_ack` needs DTLS 1.3",
+        ),
+        // Steps that are not handshake messages.
+        (
+            "server",
+            "tls12",
+            "    send ClientHello\n    send KeyUpdate\n",
+            "KeyUpdate is a TLS 1.3 message",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    recv KeyUpdate\n",
+            "KeyUpdate is a TLS 1.3 message",
+        ),
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    recv alert warning/no_renegotiation\n",
+            "`recv alert` is not a step plzn's DTLS 1.2 client runs",
+        ),
+        (
+            "client",
+            "tls13",
+            "    recv ClientHello\n    send EarlyData\n",
+            "`send EarlyData` is a step of plzn's client",
+        ),
+        (
+            "server",
+            "tls13",
+            "    send ClientHello\n    recv EarlyData\n",
+            "`recv EarlyData` is a step of plzn's server",
+        ),
+    ];
+    for (role, version, steps, want) in refused {
+        let err = lint_err(&case(role, version, steps));
+        assert!(err.contains(want), "{role} {version} {steps:?}: {err}");
+    }
+    // The same steps where a driver does run them.
+    let accepted = [
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    recv HelloVerifyRequest\n",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    send HelloRequest\n",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    hvr_flood 4 max_answers 2\n",
+        ),
+        ("server", "dtls12", "    send ClientHello\n    restart\n"),
+        (
+            "server",
+            "tls13",
+            "    send ClientHello\n    recv EncryptedExtensions\n",
+        ),
+        (
+            "client",
+            "tls13",
+            "    recv ClientHello\n    send EncryptedExtensions\n",
+        ),
+        (
+            "server",
+            "tls13",
+            "    send ClientHello\n    send KeyUpdate\n",
+        ),
+        (
+            "server",
+            "tls12",
+            "    send ClientHello\n    recv HelloRequest\n",
+        ),
+        (
+            "server",
+            "tls12",
+            "    send ClientHello\n    recv alert warning/no_renegotiation\n",
+        ),
+    ];
+    for (role, version, steps) in accepted {
+        lint_ok(&case(role, version, steps));
+    }
 }
 
 /// `restart resume` is one step of two words.

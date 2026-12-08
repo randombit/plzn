@@ -2884,6 +2884,15 @@ impl TlsEndpoint for DtlsClient {
 
     fn do_handshake_step(&mut self, step: &HandshakeStep) -> Result<(), TlsError> {
         use HandshakeStep::{Recv, Send};
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Dtls,
+            crate::tls::record::TlsVersion::Tls12,
+            true,
+            *step,
+        ) {
+            return Err(TlsError::Dtls(format!("unsupported DTLS step: {:?}", step)));
+        }
         match step {
             Send(MessageKind::ClientHello) => self.send_client_hello(),
             Send(MessageKind::Certificate) => self.send_client_certificate(),
@@ -2903,7 +2912,7 @@ impl TlsEndpoint for DtlsClient {
             Recv(MessageKind::NewSessionTicket) => self.recv_new_session_ticket(),
             Recv(MessageKind::HelloRequest) => self.recv_hello_request(),
             other => Err(TlsError::Dtls(format!(
-                "unsupported DTLS step: {:?}",
+                "ir::driver_runs lists {:?}, which the DTLS client has no code for",
                 other
             ))),
         }
@@ -3018,6 +3027,10 @@ impl TlsEndpoint for DtlsClient {
     }
 
     fn dtls_op(&mut self, op: &DtlsOp) -> Result<(), TlsError> {
+        // `lower` refuses the same operations by the same list.
+        if let Some(why) = crate::ir::dtls12_driver_refuses_op(true, op) {
+            return Err(TlsError::Dtls(format!("`{}` {why}", op.keyword())));
+        }
         match op {
             DtlsOp::DiscardFlight => {
                 self.flush()?;
