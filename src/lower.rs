@@ -2023,6 +2023,23 @@ fn lower_with_binding(
                     });
                     continue;
                 }
+                // `adopt` says what plzn's DTLS 1.2 client does with a
+                // HelloVerifyRequest, so it has the same home.
+                if let Some(f) = fields.iter().find(|f| f.field == "adopt") {
+                    let valid =
+                        matches!(&f.value, ir::FieldValue::Ident(v) if v == "true" || v == "false");
+                    if !tracks_sequences || !valid {
+                        errors.push(LowerError {
+                            span: *span,
+                            message: if valid {
+                                "`adopt` needs a DTLS 1.2 test with `uut server`".into()
+                            } else {
+                                "`adopt` takes `true` or `false`".into()
+                            },
+                        });
+                        continue;
+                    }
+                }
                 // T2: `ext NAME == value` body matchers, applied by the hello
                 // receivers (ServerHello / HelloRetryRequest / EncryptedExtensions
                 // when plzn is the client, ClientHello when it is the server).

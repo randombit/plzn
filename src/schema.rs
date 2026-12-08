@@ -430,6 +430,10 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             // number of the record that held it.
             ("message_seq", FieldType::U16),
             ("record_seq", FieldType::U32),
+            // `adopt: false`: match the message and leave the client's
+            // handshake as it was (a HelloVerifyRequest that answers a
+            // ClientHello the client has moved past).
+            ("adopt", FieldType::Enum),
         ],
         // CertificateRequest: TLS 1.2 / DTLS server overrides (certificate_types,
         // signature_algorithms) and client matchers for every version

@@ -400,13 +400,13 @@ fn syntax_declaration_is_required_first_and_once() {
     for head in ["", "  rfc 8446 section 4.1.2\n  syntax 1.0"] {
         let rendered = lint_err(&with_head(head));
         assert!(
-            rendered.contains("expected `syntax 1.2` as the first statement of the test"),
+            rendered.contains("expected `syntax 1.3` as the first statement of the test"),
             "{head:?}: {rendered}"
         );
     }
     let empty = lint_err("plzn tls \"syntax/empty\" {}\n");
     assert!(
-        empty.contains("expected `syntax 1.2`") && empty.contains("found `}`"),
+        empty.contains("expected `syntax 1.3`") && empty.contains("found `}`"),
         "{empty}"
     );
     let duplicate = lint_err(&with_head("  syntax 1.0\n  syntax 1.0"));
@@ -423,16 +423,16 @@ fn unsupported_syntax_versions_are_rejected_before_the_body_is_read() {
     // body still has to tokenize: the whole file is lexed before any parsing.)
     for (version, expected) in [
         (
-            "1.3",
-            "test requires syntax 1.3, which is newer than the syntax 1.2 this plzn implements",
+            "1.4",
+            "test requires syntax 1.4, which is newer than the syntax 1.3 this plzn implements",
         ),
         (
             "2.0",
-            "syntax 2.0 is not supported; this plzn implements syntax 1.2",
+            "syntax 2.0 is not supported; this plzn implements syntax 1.3",
         ),
         (
             "0.1",
-            "syntax 0.1 is not supported; this plzn implements syntax 1.2",
+            "syntax 0.1 is not supported; this plzn implements syntax 1.3",
         ),
     ] {
         let source = format!(
@@ -2869,6 +2869,45 @@ plzn tls "tls/sequence-matcher" {
     );
     assert!(
         tls.contains("the `record_seq` matcher needs a DTLS 1.2 test with `uut server`"),
+        "{tls}"
+    );
+}
+
+#[test]
+fn hello_verify_request_adopt_takes_a_boolean_in_a_dtls12_server_test() {
+    let case = |uut: &str, flow: &str| {
+        format!(
+            "plzn tls \"dtls/adopt\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut {uut} {{\n    versions: [dtls12]\n  }}\n  flow {{\n{flow}  }}\n  expect ok\n}}\n"
+        )
+    };
+    let client_flow = "    send ClientHello\n    recv HelloVerifyRequest { adopt: ADOPT }\n";
+    for value in ["true", "false"] {
+        let source = case("server", &client_flow.replace("ADOPT", value));
+        lint_ok(&source);
+    }
+    let bad = lint_err(&case("server", &client_flow.replace("ADOPT", "maybe")));
+    assert!(bad.contains("`adopt` takes `true` or `false`"), "{bad}");
+
+    let tls = lint_err(
+        r#"
+plzn tls "tls/adopt" {
+  syntax 1.3
+  chain: [rsa_2048]
+  uut server {
+    versions: [tls12],
+  }
+  peer { capabilities: [ecdhe_rsa] }
+  flow handshake {
+    recv HelloVerifyRequest { adopt: false }
+  }
+  expect ok
+}
+"#,
+    );
+    assert!(
+        tls.contains("`adopt` needs a DTLS 1.2 test with `uut server`")
+            || tls.contains("HelloVerifyRequest"),
         "{tls}"
     );
 }

@@ -20,7 +20,7 @@ use crate::lex::{Tok, Token};
 /// reset MINOR, when a test that was valid stops parsing or changes meaning.
 /// There is one grammar: a test from another major revision is rejected, not
 /// parsed under its own rules.
-pub const SYNTAX_VERSION: (u32, u32) = (1, 2);
+pub const SYNTAX_VERSION: (u32, u32) = (1, 3);
 
 /// Whether a parser implementing `implemented` can run a test written against
 /// `declared`: the same major revision, and no newer minor revision.

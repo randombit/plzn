@@ -1621,6 +1621,17 @@ A bare `recv HelloVerifyRequest` puts up with a server that skips the cookie
 exchange and sends its ServerHello. With a matcher in braces the
 HelloVerifyRequest has to arrive.
 
+`recv HelloVerifyRequest` adopts what it reads: plzn's client takes the
+cookie, forgets the ClientHello that was awaiting an answer, and expects the
+server's next message at the sequence after the HelloVerifyRequest. That is
+right for the answer to the ClientHello the client last sent. A
+HelloVerifyRequest that answers an earlier ClientHello, delayed in the
+network or replayed with `replay_flight`, is one a real client drops, and
+`recv HelloVerifyRequest { adopt: false }` (syntax 1.3) reads it that way: the
+matchers are applied and nothing about the client changes, so a
+`retransmit_flight` after it resends the flight from before it. The next
+unread record has to be that HelloVerifyRequest.
+
 | Step | Effect |
 |------|--------|
 | `advance_clock 1s` (also `ns`, `us`, `ms`) | advance the shim's virtual retransmit clock and wait until timeout handling completes; emitted datagrams are buffered for the next receive step |
@@ -1658,7 +1669,7 @@ HelloVerifyRequest has to arrive.
 | `assert max_datagram_size 256` | post-trace: every datagram the UUT emitted was at most N bytes |
 | `expect_retransmit no_ccs` | as `expect_retransmit`, and the resent flight must carry no ChangeCipherSpec (a renegotiation ClientHello retransmit) |
 | `discard_flight` | flush our pending flight, then read and drop everything the peer has in flight until it falls silent (simulated loss) |
-| `retransmit_flight` | re-send the last flight's records under FRESH record sequence numbers, as a real retransmission timer would (`resend_flight` replays the identical datagram) |
+| `retransmit_flight` | re-send the last flight's records under FRESH record sequence numbers, as a real retransmission timer would (`resend_flight` replays the identical datagram). With `uut server` the flight is the last handshake flight: application data is never retransmitted, so a `send AppData` since then neither joins the flight nor replaces it |
 | `retransmit_flight split [0, 2, 1]` | the same, one datagram per listed record in that order; the peer must stay silent until the last one |
 | `hold_flight` | set the pending flight aside instead of flushing it (a delayed datagram) |
 | `hold_retransmit` | set a fresh-sequence retransmission of the last flight aside |

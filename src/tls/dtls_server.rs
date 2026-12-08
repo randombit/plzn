@@ -2208,7 +2208,12 @@ impl TlsEndpoint for DtlsServer {
             // the established epoch-1 keys with the RFC 5746 3.7 binding.
             Recv(MessageKind::ClientHello) => {
                 if self.handshake_complete() {
+                    // begin_renegotiation clears the inbound queue, which may
+                    // already hold the ClientHello: `expect_retransmit` queues
+                    // the datagram it read for this step.
+                    let queued = std::mem::take(&mut self.pending_records);
                     self.begin_renegotiation();
+                    self.pending_records = queued;
                 }
                 self.recv_client_hello()
             }

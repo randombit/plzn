@@ -125,7 +125,7 @@ by the bundled shims are `botan`, `openssl`, `rustls`, `gnutls`, `wolfssl`,
 ### Syntax version
 
 The first statement of every test is `syntax MAJOR.MINOR`: the revision of
-this language the test requires. The current revision is `1.2`. Each test
+this language the test requires. The current revision is `1.3`. Each test
 carries its own declaration; there is no file-level default. Only comments
 and blank lines may precede it, and it appears once.
 
@@ -146,7 +146,9 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `pad to N` modifier. Revision 1.2 added the `uut` fields
 `dtls_cookie_lifetime_s` and `dtls_restart_handover`, the flow statements
 `expect peer_restarts N` and `expect silence`, and the `message_seq` and
-`record_seq` matchers. A test that uses none of these may keep `syntax 1.0`.
+`record_seq` matchers. Revision 1.3 added `adopt` on
+`recv HelloVerifyRequest`. A test that uses none of these may keep
+`syntax 1.0`.
 
 ### Credentials
 
@@ -920,6 +922,12 @@ They compare the message's `message_seq` and the sequence number, without the
 epoch, of the record that held it. `record_seq` takes a `u32`. A
 `recv HelloVerifyRequest` with any matcher fails if the server sends a
 ServerHello in its place; without one it accepts that.
+
+`adopt` (since 1.3) is a receive field on `HelloVerifyRequest` in the same
+kind of test, and takes `true` (the default) or `false`. It says what plzn's
+client does with the message. With `adopt: false` the message is matched and
+then dropped: the client keeps its cookie, the ClientHello it is waiting on,
+and its place in the handshake.
 See the [DTLS guide](USAGE.md#dtls-12) for backend-specific operation details.
 
 ## Expectations and assertions

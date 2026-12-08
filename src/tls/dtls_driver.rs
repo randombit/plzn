@@ -461,8 +461,21 @@ impl DtlsClient {
         self.send_flight(&dg)?;
         self.last_flushed = Some(dg.clone());
         self.flight_history.push(dg);
-        self.last_flight_records = std::mem::take(&mut self.flight_records);
+        self.note_flight_records();
         Ok(())
+    }
+
+    /// The pending flight has gone out, or been set aside: what a
+    /// retransmission resends is now this flight. Application data is not
+    /// part of a flight and is never retransmitted (RFC 6347 4.2.4), so a
+    /// client that has written since still resends its last handshake flight
+    /// when the server's timer asks for it.
+    fn note_flight_records(&mut self) {
+        let mut records = std::mem::take(&mut self.flight_records);
+        records.retain(|record| record.0 != CONTENT_TYPE_APP_DATA);
+        if !records.is_empty() {
+            self.last_flight_records = records;
+        }
     }
 
     fn send_flight(&mut self, flight: &[u8]) -> Result<(), TlsError> {
@@ -1727,6 +1740,8 @@ impl DtlsClient {
                         });
                     }
                 }
+                // What the client does with the message, not a property of it.
+                ("adopt", FieldValue::Ident(_)) => {}
                 _ => {
                     return Err(TlsError::UnknownFieldOverride {
                         message: "HelloVerifyRequest",
@@ -1748,6 +1763,9 @@ impl DtlsClient {
         // bytes and is idempotent, so accept it at whatever message_seq arrives
         // rather than pinning the reassembler, then expect the ServerHello at
         // the seq after it.
+        if self.hvr_is_not_adopted() {
+            return self.recv_unadopted_hvr();
+        }
         if self.hvr_cookie.is_some() {
             return self.recv_rechallenge_hvr();
         }
@@ -1770,6 +1788,59 @@ impl DtlsClient {
             self.stashed_server_hello = Some((msg, record_seq));
         }
         Ok(())
+    }
+
+    /// `recv HelloVerifyRequest { adopt: false }`.
+    fn hvr_is_not_adopted(&self) -> bool {
+        self.matchers_for(MessageKind::HelloVerifyRequest)
+            .iter()
+            .any(|m| m.field == "adopt" && matches!(&m.value, FieldValue::Ident(v) if v == "false"))
+    }
+
+    /// Read a HelloVerifyRequest that answers a ClientHello this client has
+    /// moved past: one that was delayed in the network, or replayed. A real
+    /// client drops such a message. Here it is matched like any other and
+    /// then dropped, so the cookie, the ClientHello awaiting its answer, the
+    /// flight a retransmission resends and the expected message_seq are all
+    /// as they were. The next unread record has to be that HelloVerifyRequest.
+    fn recv_unadopted_hvr(&mut self) -> Result<(), TlsError> {
+        self.flush()?;
+        let expected = |observed: String| TlsError::MatcherFailed {
+            message: "HelloVerifyRequest",
+            field: "message".into(),
+            expected: "a HelloVerifyRequest".into(),
+            observed,
+        };
+        if let Some((msg, _)) = self.pending_handshakes.front() {
+            return Err(expected(format!(
+                "{} (message_seq {})",
+                handshake_type_name(msg.msg_type),
+                msg.message_seq
+            )));
+        }
+        if self.pending_records.is_empty() {
+            self.read_datagram_into_pending()?;
+        }
+        let Some((ct, epoch, seq, body)) = self.pending_records.pop() else {
+            return Err(expected("nothing".into()));
+        };
+        if ct == crate::tls::codec::CONTENT_TYPE_ALERT {
+            if let Some((level, description)) = self.decode_alert(epoch, seq, &body) {
+                return Err(TlsError::Alert { level, description });
+            }
+        }
+        let unfragmented_hvr = ct == CONTENT_TYPE_HANDSHAKE
+            && epoch == 0
+            && body.len() >= DTLS_HANDSHAKE_HEADER_LEN
+            && body[0] == HS_HELLO_VERIFY_REQUEST;
+        if !unfragmented_hvr {
+            return Err(expected(Self::describe_record(ct, epoch, seq, &body)));
+        }
+        let hdr = DtlsHandshakeHeader::parse(&body[..DTLS_HANDSHAKE_HEADER_LEN])
+            .map_err(|e| TlsError::Dtls(format!("bad hs header: {:?}", e)))?;
+        let hvr = parse_hello_verify_request(&body[DTLS_HANDSHAKE_HEADER_LEN..])
+            .map_err(|e| TlsError::Dtls(format!("bad HelloVerifyRequest: {:?}", e)))?;
+        self.check_hvr_matchers(hvr.server_version, &hvr.cookie, hdr.message_seq, seq)
     }
 
     /// Read a re-challenge HelloVerifyRequest at any message_seq (see
@@ -2913,7 +2984,7 @@ impl TlsEndpoint for DtlsClient {
                     return Err(TlsError::Dtls("hold_flight with nothing pending".into()));
                 }
                 let dg = std::mem::take(&mut self.outgoing);
-                self.last_flight_records = std::mem::take(&mut self.flight_records);
+                self.note_flight_records();
                 self.held = Some(split_records(&dg)?);
                 Ok(())
             }

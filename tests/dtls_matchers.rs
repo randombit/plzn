@@ -200,6 +200,135 @@ fn a_matched_hello_verify_request_has_to_arrive() {
     );
 }
 
+/// The server's cookie secret changes while the client holds a cookie, and
+/// the client's first ClientHello arrives again. The HelloVerifyRequest it
+/// draws has a cookie under the new secret. Whether plzn's client took that
+/// cookie shows in the next exchange: the old one earns another
+/// HelloVerifyRequest, the new one a ServerHello.
+const UNADOPTED: &str = r#"
+plzn tls "dtls-matchers/unadopted" {
+  syntax 1.3
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: true
+  }
+  peer { capabilities: [ecdhe_ecdsa, aes128_gcm_sha256] }
+  flow {
+    send ClientHello
+    recv HelloVerifyRequest
+    rotate_cookie_secret
+    replay_flight 1
+    recv HelloVerifyRequest { ADOPT }
+    send ClientHello
+    recv HelloVerifyRequest { message_seq: 1 }
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+"#;
+
+#[test]
+fn an_unadopted_hello_verify_request_leaves_the_client_alone() {
+    if ShimKind::Botan.binary_path().is_none() {
+        eprintln!("SKIP: botan shim not built");
+        return;
+    }
+    let ok = run_case(
+        "unadopted",
+        &UNADOPTED.replace("ADOPT", "adopt: false, message_seq: 0"),
+    );
+    assert!(
+        ok.contains("[PASS]"),
+        "the client keeps its first cookie:\n{}",
+        ok
+    );
+
+    // Adopted, the new cookie is good and no third HelloVerifyRequest comes.
+    for adopt in ["adopt: true", "message_seq: 0"] {
+        let adopted = run_case("adopted", &UNADOPTED.replace("ADOPT", adopt));
+        assert!(
+            adopted.contains("[FAIL]")
+                && adopted.contains("expected a HelloVerifyRequest, got a ServerHello"),
+            "`{}` takes the new cookie:\n{}",
+            adopt,
+            adopted
+        );
+    }
+
+    // The matchers still apply, and something else in its place is not let by.
+    let wrong = run_case(
+        "unadopted-wrong-seq",
+        &UNADOPTED.replace("ADOPT", "adopt: false, message_seq: 7"),
+    );
+    assert!(
+        wrong.contains("HelloVerifyRequest.message_seq expected 7, got 0"),
+        "{}",
+        wrong
+    );
+    let absent = run_case(
+        "unadopted-absent",
+        &UNADOPTED.replace(
+            "    rotate_cookie_secret\n    replay_flight 1\n    recv HelloVerifyRequest { ADOPT }\n    send ClientHello\n    recv HelloVerifyRequest { message_seq: 1 }\n",
+            "",
+        )
+        .replace(
+            "    recv ServerHello\n",
+            "    recv HelloVerifyRequest { adopt: false }\n    recv ServerHello\n",
+        ),
+    );
+    assert!(
+        absent.contains("[FAIL]")
+            && absent.contains("expected a HelloVerifyRequest, got ServerHello (message_seq"),
+        "{}",
+        absent
+    );
+}
+
+/// `retransmit_flight` stands for the client's retransmission timer, which
+/// resends a handshake flight and never application data. After a round of
+/// application data it is still the final flight that goes out again, and
+/// the server answers that with its own (RFC 6347 4.2.4).
+#[test]
+fn retransmit_flight_resends_the_handshake_flight_after_application_data() {
+    if ShimKind::Botan.binary_path().is_none() {
+        eprintln!("SKIP: botan shim not built");
+        return;
+    }
+    let out = run_case(
+        "retransmit-after-app-data",
+        r#"
+plzn tls "dtls-matchers/retransmit-after-app-data" {
+  syntax 1.0
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+  }
+  peer { capabilities: [ecdhe_ecdsa, aes128_gcm_sha256] }
+  flow handshake {
+    send AppData
+    recv AppData
+    retransmit_flight
+    expect_retransmit
+    wait 100ms
+  }
+  assert app_data_records == 1
+  expect ok
+}
+"#,
+    );
+    assert!(out.contains("[PASS]"), "{}", out);
+}
+
 #[test]
 fn expect_silence_sees_what_no_step_has_read() {
     if ShimKind::Botan.binary_path().is_none() {
