@@ -2848,7 +2848,7 @@ plzn tls "dtls/sequence-matcher-client" {
 "#,
     );
     assert!(
-        server.contains("`message_seq` is not a known field of `ClientHello`"),
+        server.contains("`ClientHello.message_seq` is an override for `send ClientHello`"),
         "{server}"
     );
 
@@ -5395,6 +5395,38 @@ fn client_hello_record_version_matcher_is_tls_only() {
     assert!(
         dtls.contains("`record_version` matcher needs a TLS test"),
         "{dtls}"
+    );
+}
+
+/// `send ClientHello { message_seq: N }` numbers one ClientHello of plzn's
+/// DTLS 1.2 client.
+#[test]
+fn client_hello_message_seq_override_is_dtls12_and_explicit() {
+    let explicit = |version: &str| {
+        format!(
+            "plzn tls \"override/message-seq\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [{version}]\n  }}\n  flow {{\n    \
+             send ClientHello {{ message_seq: 2 }}\n    recv ServerHello\n  }}\n  \
+             expect close\n}}\n"
+        )
+    };
+    lint_ok(&explicit("dtls12"));
+    for version in ["tls12", "tls13", "dtls13"] {
+        let err = lint_err(&explicit(version));
+        assert!(
+            err.contains("`ClientHello.message_seq` requires DTLS 1.2"),
+            "{version}: {err}"
+        );
+    }
+    let preset = lint_err(
+        "plzn tls \"override/message-seq\" {\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+         uut server {\n    versions: [dtls12]\n  }\n  flow handshake {\n    \
+         send ClientHello { message_seq: 2 }\n    send AppData\n    recv AppData\n  }\n  \
+         expect ok\n}\n",
+    );
+    assert!(
+        preset.contains("`ClientHello.message_seq` numbers one ClientHello"),
+        "{preset}"
     );
 }
 

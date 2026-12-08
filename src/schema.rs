@@ -227,6 +227,10 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             // Matcher-only: the version in the header of every handshake
             // record that carried the message (TLS, not DTLS).
             ("record_version", FieldType::U16),
+            // Override-only (plzn as a DTLS 1.2 client, a flow of explicit
+            // steps): the message_seq this ClientHello goes out with. The
+            // messages after it count on from there.
+            ("message_seq", FieldType::U16),
             ("legacy_version", FieldType::U16),
             ("random", FieldType::Bytes),
             ("legacy_session_id", FieldType::Bytes),

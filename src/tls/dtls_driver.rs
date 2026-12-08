@@ -1008,6 +1008,21 @@ impl DtlsClient {
     }
 
     fn send_client_hello(&mut self) -> Result<(), TlsError> {
+        // `send ClientHello { message_seq: N }`: this ClientHello goes out
+        // at N, and the messages after it count on from there.
+        let chosen_seq = collect_overrides(&self.send_overrides, MessageKind::ClientHello)
+            .iter()
+            .find_map(|ov| match (ov.field.as_str(), &ov.value) {
+                ("message_seq", FieldValue::U16(seq)) => Some(*seq),
+                _ => None,
+            });
+        if let Some(seq) = chosen_seq {
+            self.client_next_msg_seq = seq;
+            // The answer is numbered as the ClientHello is (RFC 6347 4.2.2,
+            // as erratum 5186 reads it), so that is where the server's
+            // messages are expected from now on.
+            self.reassembler = Reassembler::with_next_seq(seq);
+        }
         if !self.first_ch_sent {
             // CH1: no cookie, message_seq 0. Not committed to the transcript
             // until we learn whether the server demands a cookie exchange.
@@ -1779,8 +1794,9 @@ impl DtlsClient {
             self.check_hvr_matchers(hvr.server_version, &hvr.cookie, msg.message_seq, record_seq)?;
             self.hvr_cookie = Some(hvr.cookie);
             self.pending_ch = None; // CH1 is excluded from the transcript
-            // The server's next message_seq restarts at 1 (HVR was 0).
-            self.reassembler = Reassembler::with_next_seq(1);
+            // The server's flight follows the HelloVerifyRequest: 1, after
+            // an HVR at 0.
+            self.reassembler = Reassembler::with_next_seq(msg.message_seq.wrapping_add(1));
             self.pending_handshakes.clear();
             self.pending_records.clear();
         } else {

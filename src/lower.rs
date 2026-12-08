@@ -1530,6 +1530,22 @@ fn lower_with_binding(
                         errors.push(error);
                         continue;
                     }
+                    // `message_seq` numbers one ClientHello. In a preset flow
+                    // an override goes to every ClientHello of the handshake.
+                    if let (false, MessageKind::ClientHello, Some(o)) = (
+                        is_anchored,
+                        kind,
+                        overrides.iter().find(|o| o.field.name == "message_seq"),
+                    ) {
+                        errors.push(LowerError {
+                            span: o.span,
+                            message: "`ClientHello.message_seq` numbers one ClientHello: it needs \
+                                      a flow of explicit steps (`flow { ... }` or an anchored \
+                                      `flow handshake after ...`)"
+                                .into(),
+                        });
+                        continue;
+                    }
                     if let Err(message) =
                         send_overrides_supported_on(subject, version, protocol, list_kind)
                     {
@@ -2017,6 +2033,18 @@ fn lower_with_binding(
                 let sequence_matcher = fields
                     .iter()
                     .find(|f| matches!(f.field.as_str(), "message_seq" | "record_seq"));
+                // On a ClientHello `message_seq` is an override: the number
+                // plzn's own client sends it with.
+                if let (MessageKind::ClientHello, Some(f)) = (kind, sequence_matcher) {
+                    errors.push(LowerError {
+                        span: f.span,
+                        message: "`ClientHello.message_seq` is an override for `send \
+                                  ClientHello`; plzn's DTLS server does not keep track of how \
+                                  a ClientHello arrived"
+                            .into(),
+                    });
+                    continue;
+                }
                 if let (false, Some(f)) = (tracks_sequences, sequence_matcher) {
                     errors.push(LowerError {
                         span: *span,
@@ -4321,6 +4349,9 @@ fn validate_hello_field_context(
     for field in overrides {
         let required = match field.field.name.as_str() {
             "cookie" if protocol != ir::Protocol::Dtls => "DTLS",
+            "message_seq" if !(protocol == ir::Protocol::Dtls && version == TlsVersion::Tls12) => {
+                "DTLS 1.2"
+            }
             "key_share_point" if version != TlsVersion::Tls13 => "TLS 1.3 or DTLS 1.3",
             _ => continue,
         };

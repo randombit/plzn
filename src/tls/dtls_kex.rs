@@ -223,6 +223,8 @@ pub fn apply_dtls_client_hello_override(
         ("extensions", FieldValue::Bytes(v)) => ch.extensions = v.clone(),
         // Consumed by the key-exchange builder.
         ("key_share_point", _) => {}
+        // Consumed where the message is numbered.
+        ("message_seq", FieldValue::U16(_)) => {}
         _ => {
             return Err(TlsError::UnknownFieldOverride {
                 message: "ClientHello",

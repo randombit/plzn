@@ -1686,6 +1686,14 @@ a record sequence number other than its place in the handshake, lose the one
 before it: `send ClientHello`, `hold_flight`, `retransmit_flight` leaves the
 first copy undelivered and sends a second under the next number.
 
+`send ClientHello { message_seq: N }` (syntax 1.3, DTLS 1.2 with `uut
+server`, a flow of explicit steps) is the other direction: that ClientHello
+goes out numbered N, and the client's later messages count on from N + 1. The
+client then expects the server's answer at N as well, which is where RFC 6347
+4.2.2 as erratum 5186 reads it has a server number its HelloVerifyRequest or
+ServerHello. It is for a client that is further on than the server, as after
+RFC 6347 4.2.8 replaced the association it began its cookie exchange with.
+
 A bare `recv HelloVerifyRequest` puts up with a server that skips the cookie
 exchange and sends its ServerHello. With a matcher in braces the
 HelloVerifyRequest has to arrive.
