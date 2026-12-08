@@ -400,6 +400,9 @@ pub struct RecordLayer {
     // Application-data records read so far (after decryption; the inner type
     // on TLS 1.3), for `assert app_data_records == N`.
     app_data_records_read: u32,
+    /// The version field of each TLS handshake record read since the last
+    /// `take_handshake_record_versions`.
+    handshake_record_versions: Vec<u16>,
     tls13_ccs_allowed: bool,
     tls13_ccs_seen: u8,
     /// Datagram wire state when the TLS 1.3 handshake machine is running over
@@ -468,6 +471,7 @@ impl RecordLayer {
             held_defers_keys: false,
             explicit_nonces: Vec::new(),
             app_data_records_read: 0,
+            handshake_record_versions: Vec::new(),
             tls13_ccs_allowed: false,
             tls13_ccs_seen: 0,
             dtls13: None,
@@ -825,6 +829,12 @@ impl RecordLayer {
     /// Application-data records read so far (`assert app_data_records == N`).
     pub fn app_data_records_read(&self) -> u32 {
         self.app_data_records_read
+    }
+
+    /// The header versions of the TLS handshake records read since the last
+    /// call, in order (`recv ClientHello { record_version: ... }`).
+    pub fn take_handshake_record_versions(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.handshake_record_versions)
     }
 
     pub fn version(&self) -> TlsVersion {
@@ -1510,6 +1520,9 @@ impl RecordLayer {
             self.fill_wire_buffer(RecordHeader::ENCODED_LEN + header.length as usize)?;
             let body = self.wire_read_buffer.split_off(RecordHeader::ENCODED_LEN);
             self.wire_read_buffer.clear();
+            if header.content_type == CONTENT_TYPE_HANDSHAKE {
+                self.handshake_record_versions.push(header.version);
+            }
 
             // TLS 1.3 middlebox-compat CCS: drop and read the next
             // record instead. Sequence counters are untouched.

@@ -224,6 +224,9 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             ("raw_body", FieldType::Bytes),
             ("format", FieldType::Enum),
             ("cipher_specs", FieldType::Bytes),
+            // Matcher-only: the version in the header of every handshake
+            // record that carried the message (TLS, not DTLS).
+            ("record_version", FieldType::U16),
             ("legacy_version", FieldType::U16),
             ("random", FieldType::Bytes),
             ("legacy_session_id", FieldType::Bytes),

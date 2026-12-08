@@ -819,6 +819,7 @@ impl Tls13Server {
         // about to select from this very message. We buffer the raw
         // bytes, select, (re)initialise the transcript for the chosen
         // hash, then feed them in.
+        self.records.take_handshake_record_versions();
         let header = self.records.read_handshake_bytes(4)?;
         let mut cursor = ByteCursor::new(&header);
         let (msg_type, body_len) = parse_handshake_header(&mut cursor)?;
@@ -834,7 +835,8 @@ impl Tls13Server {
         } else {
             body.clone()
         };
-        let ch = decode_client_hello_body(&normalized_body)?;
+        let mut ch = decode_client_hello_body(&normalized_body)?;
+        ch.record_versions = self.records.take_handshake_record_versions();
 
         // Enforce any `recv ClientHello { field: ... }` matchers
         // against what the UUT client actually sent.
@@ -1311,6 +1313,7 @@ impl Tls13Server {
         let requested = self
             .hrr_requested_group
             .expect("dispatched on hrr_requested_group");
+        self.records.take_handshake_record_versions();
         let header = self.records.read_handshake_bytes(4)?;
         let mut cursor = ByteCursor::new(&header);
         let (msg_type, body_len) = parse_handshake_header(&mut cursor)?;
@@ -1326,7 +1329,8 @@ impl Tls13Server {
         } else {
             body.clone()
         };
-        let ch = decode_client_hello_body(&normalized_body)?;
+        let mut ch = decode_client_hello_body(&normalized_body)?;
+        ch.record_versions = self.records.take_handshake_record_versions();
 
         // A flow may give CH2 its own matchers after sending HRR. This is
         // required for the fields RFC 8446 permits or requires to change,

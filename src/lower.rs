@@ -2027,6 +2027,18 @@ fn lower_with_binding(
                     });
                     continue;
                 }
+                // `record_version` on a ClientHello reads TLS record headers; a
+                // DTLS record's version field is another thing.
+                if protocol != ir::Protocol::Tls
+                    && fields.iter().any(|f| f.field == "record_version")
+                {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "the `record_version` matcher needs a TLS test with `uut client`"
+                            .into(),
+                    });
+                    continue;
+                }
                 // `adopt` says what plzn's DTLS 1.2 client does with a
                 // HelloVerifyRequest, so it has the same home.
                 if let Some(f) = fields.iter().find(|f| f.field == "adopt") {

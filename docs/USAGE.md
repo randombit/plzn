@@ -1368,6 +1368,10 @@ plzn tls "usage/client-tls13-roundtrip" {
   `legacy_version`, `random`, `legacy_session_id`, `compression_methods`
   (exact), `cipher_suites`, `supported_groups`, `signature_algorithms`
   (contains-all; names or wire values), `has_ext: 0xNNNN`, `lacks_ext`.
+  `record_version: 0xNNNN` is about how the message arrived: every TLS
+  handshake record that carried it has that version in its header (RFC 8446
+  5.1 allows 0x0301 for an initial ClientHello and requires 0x0303 for the
+  one that answers a HelloRetryRequest). TLS only.
 - **TLS 1.2 negotiation** in plzn's server follows the client's offer: the
   ECDHE curve comes from the client's supported_groups against the server's
   set (`peer.capabilities` group tokens; default x25519, secp256r1, secp384r1, secp521r1;

@@ -5377,6 +5377,26 @@ plzn tls "stream/application-data" {
     );
 }
 
+/// `recv ClientHello { record_version: ... }` reads TLS record headers.
+#[test]
+fn client_hello_record_version_matcher_is_tls_only() {
+    let case = |version: &str| {
+        format!(
+            "plzn tls \"matcher/record-version\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut client {{\n    versions: [{version}]\n  }}\n  flow handshake {{\n    \
+             recv ClientHello {{ record_version: 0x0301 }}\n    send AppData\n    recv AppData\n  }}\n  \
+             expect ok\n}}\n"
+        )
+    };
+    lint_ok(&case("tls13"));
+    lint_ok(&case("tls12"));
+    let dtls = lint_err(&case("dtls12"));
+    assert!(
+        dtls.contains("`record_version` matcher needs a TLS test"),
+        "{dtls}"
+    );
+}
+
 /// Feature-gated `uut` knobs: parsed by kind, carried to the shim in its `uut`
 /// object, and a session's value replaces the test's.
 #[test]

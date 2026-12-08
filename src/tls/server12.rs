@@ -527,8 +527,10 @@ impl Tls12Server {
     }
 
     fn recv_client_hello(&mut self) -> Result<(), TlsError> {
+        self.records.take_handshake_record_versions();
         let ch_body = self.read_handshake(HS_CLIENT_HELLO)?;
-        let ch = decode_client_hello_body(&ch_body)?;
+        let mut ch = decode_client_hello_body(&ch_body)?;
+        ch.record_versions = self.records.take_handshake_record_versions();
         // Enforce any `recv ClientHello { field: ... }` matchers
         // against what the UUT client actually sent.
         for matcher in &self.cfg.recv_matchers {

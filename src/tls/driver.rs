@@ -7504,6 +7504,19 @@ pub fn match_client_hello_field(
         v.iter().map(|b| format!("{:02x}", b)).collect()
     }
     match (m.field.as_str(), &m.value) {
+        // Every handshake record that carried the message has this version in
+        // its header (RFC 8446 5.1: 0x0301 is allowed for an initial
+        // ClientHello, 0x0303 is required for a second one).
+        ("record_version", FieldValue::U16(want)) => {
+            if ch.record_versions.is_empty() || ch.record_versions.iter().any(|v| v != want) {
+                return Err(TlsError::MatcherFailed {
+                    message: "ClientHello",
+                    field: "record_version".into(),
+                    expected: format!("0x{:04x} on every record", want),
+                    observed: fmt_u16_list(&ch.record_versions),
+                });
+            }
+        }
         ("legacy_version", FieldValue::U16(want)) => {
             if ch.legacy_version != *want {
                 return Err(TlsError::MatcherFailed {
@@ -8922,6 +8935,7 @@ mod client_hello_matcher_tests {
             cipher_suites: vec![0x1301, 0x1302, 0xc02f],
             compression_methods: vec![0x00],
             extensions: Vec::new(),
+            record_versions: Vec::new(),
         }
     }
 
@@ -8931,6 +8945,19 @@ mod client_hello_matcher_tests {
             value,
             span: Span::dummy(),
         }
+    }
+
+    #[test]
+    fn record_version_matcher_needs_every_record_to_agree() {
+        let want = m("record_version", FieldValue::U16(0x0301));
+        let mut hello = ch();
+        // No record seen is not a match: the matcher would prove nothing.
+        assert!(match_client_hello_field(&hello, &want).is_err());
+        hello.record_versions = vec![0x0301, 0x0301];
+        assert!(match_client_hello_field(&hello, &want).is_ok());
+        hello.record_versions = vec![0x0301, 0x0303];
+        let err = match_client_hello_field(&hello, &want).unwrap_err();
+        assert!(format!("{err}").contains("[0x0301, 0x0303]"), "{err}");
     }
 
     #[test]
