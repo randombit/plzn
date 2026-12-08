@@ -844,6 +844,18 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
          }
          for(const auto& request : m_cfg.key_material) {
             if(request.connection != connection_index) continue;
+            if(request.kind == "exporter_unavailable") {
+               // `recv Exporter { unavailable: true }`: one byte back, 1 when
+               // the library refused to export and 0 when it exported.
+               uint8_t refused = 0;
+               try {
+                  m_channel->key_material_export(request.label, request.context.value_or(""), request.length);
+               } catch(const Botan::Invalid_State&) {
+                  refused = 1;
+               }
+               m_channel->send(&refused, 1);
+               continue;
+            }
             if(request.kind != "exporter" || !request.context.has_value()) {
                throw std::runtime_error("unsupported key_material request reached Botan connection");
             }
@@ -1233,7 +1245,7 @@ int main(int argc, char* argv[]) {
    for(int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs"]})"
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable"]})"
                    << std::endl;
          return 0;
       } else if(a == "-config" && i + 1 < argc) {

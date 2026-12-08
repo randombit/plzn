@@ -317,6 +317,10 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             // Matcher-only: assert ServerHello.random ends with these bytes -- used
             // for the TLS 1.3 downgrade sentinel (RFC 8446 4.1.3).
             ("random_suffix", FieldType::Bytes),
+            // Matcher-only: assert ServerHello.random does NOT end with these
+            // bytes -- a server that negotiates its own highest version must
+            // not set a downgrade sentinel.
+            ("lacks_random_suffix", FieldType::Bytes),
             // T2 matcher: exactly this set of extension types (any order;
             // names or wire values), RFC 8446 4.2 / tlsfuzzer
             // ExpectServerHello(extensions=...).
@@ -458,6 +462,7 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             ("label", FieldType::Bytes),
             ("context", FieldType::Bytes),
             ("length", FieldType::U32),
+            ("unavailable", FieldType::Enum),
         ],
         "TLSUnique" => &[("unavailable", FieldType::Enum)],
         "EarlyData" => &[("size", FieldType::U32)],

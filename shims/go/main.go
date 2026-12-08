@@ -225,7 +225,7 @@ func run(args []string) int {
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--plzn-shim-info":
-			fmt.Println(`{"protocol":"plzn-shim","protocol_version":1,"name":"go","expectations":"go-expectations.json"}`)
+			fmt.Println(`{"protocol":"plzn-shim","protocol_version":1,"name":"go","expectations":"go-expectations.json","features":["exporter_unavailable"]}`)
 			return 0
 		case (args[i] == "-config" || args[i] == "--config") && i+1 < len(args):
 			i++
@@ -654,6 +654,17 @@ func runConnection(cfg *config, tlsCfg *tls.Config, connectionIndex uint32) erro
 			material, err = state.ExportKeyingMaterial(request.Label, context, int(request.Length))
 			if err != nil {
 				return fail(resultLocalError, "export keying material: %v", err)
+			}
+		case "exporter_unavailable":
+			// `recv Exporter { unavailable: true }`: one byte back, 1 when
+			// the library refused to export and 0 when it exported.
+			var context []byte
+			if request.Context != nil {
+				context = []byte(*request.Context)
+			}
+			material = []byte{1}
+			if _, exportErr := state.ExportKeyingMaterial(request.Label, context, int(request.Length)); exportErr == nil {
+				material = []byte{0}
 			}
 		case "tls_unique", "tls_unique_unavailable":
 			if request.Kind == "tls_unique_unavailable" {

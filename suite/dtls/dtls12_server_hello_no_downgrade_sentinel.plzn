@@ -1,0 +1,24 @@
+# RFC 9147 5.3 carries the downgrade sentinels of TLS 1.3 over to DTLS: a
+# DTLS 1.3 server that negotiates DTLS 1.2 ends its random with "DOWNGRD"
+# and 01, and one that negotiates DTLS 1.0 with "DOWNGRD" and 00 (RFC 8446
+# 4.1.3). A server whose highest version is DTLS 1.2 has downgraded nothing
+# when it negotiates DTLS 1.2. Its random must carry neither value: a client
+# that offered DTLS 1.3 has to abort with illegal_parameter when it finds
+# one, and the handshake that was sound would fail.
+plzn tls "dtls12/server-hello-random-has-no-downgrade-sentinel" {
+  syntax 1.3
+  rfc 9147 section 5.3
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+  }
+  flow handshake {
+    recv ServerHello {
+      lacks_random_suffix: [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x01]
+      lacks_random_suffix: [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x00]
+    }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

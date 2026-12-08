@@ -243,6 +243,10 @@ pub enum Assert {
     /// NewSessionTicket messages arrived over the whole flow (read explicitly,
     /// swallowed while waiting for another message, or during a `wait`).
     NewSessionTickets(u32),
+    /// `assert key_updates == N`: exactly N KeyUpdate messages arrived from
+    /// the peer over the whole flow, whether an explicit `recv KeyUpdate` read
+    /// them or they were taken up while another message was awaited.
+    KeyUpdates(u32),
     /// `assert app_data_records == N`: exactly N application-data records
     /// arrived from the peer over the whole flow (every record of content type
     /// 23 the endpoint read, whether a `recv AppData` consumed it or not), so
@@ -2384,6 +2388,10 @@ pub enum Step {
         label: Vec<u8>,
         context: Option<Vec<u8>>,
         length: usize,
+        /// `unavailable: true`: the UUT must refuse to export (RFC 7627 5.4,
+        /// a TLS 1.2 session without the extended master secret). The shim
+        /// answers with one byte, 1 for a refusal.
+        unavailable: bool,
         span: Span,
     },
     /// Compare the RFC 5929 `tls-unique` channel binding (TLS 1.2 only).
@@ -3317,6 +3325,9 @@ impl Step {
             },
             Step::RecvAppData { size: None, .. } => "recv AppData".into(),
             Step::RecvAppData { size: Some(n), .. } => format!("recv AppData (size {})", n),
+            Step::RecvExporter {
+                unavailable: true, ..
+            } => "recv Exporter (unavailable)".into(),
             Step::RecvExporter { length, .. } => {
                 format!("recv Exporter ({} bytes)", length)
             }

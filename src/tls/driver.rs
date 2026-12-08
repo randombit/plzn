@@ -391,6 +391,12 @@ pub trait TlsEndpoint {
     fn new_session_tickets_seen(&self) -> Option<u32> {
         None
     }
+    /// How many KeyUpdate messages this endpoint received over the flow, by
+    /// an explicit `recv KeyUpdate` or while another message was awaited --
+    /// `assert key_updates`. `None` for endpoints that have no KeyUpdate.
+    fn key_updates_received(&self) -> Option<u32> {
+        None
+    }
     /// How many application-data records (content type 23) this endpoint
     /// received over the flow -- `assert app_data_records == N`. Every
     /// endpoint that reads records counts them; `None` means the assert cannot
@@ -702,6 +708,9 @@ impl TlsEndpoint for Tls13Client {
     }
     fn new_session_tickets_seen(&self) -> Option<u32> {
         Some(self.nst_seen + self.records.swallowed_nst_count())
+    }
+    fn key_updates_received(&self) -> Option<u32> {
+        Some(self.key_updates_seen)
     }
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
@@ -4278,6 +4287,8 @@ pub struct Tls13Client {
     /// A KeyUpdate(update_requested) absorbed while reading application data
     /// is answered before our next application-data record (RFC 8446 4.6.3).
     key_update_response_pending: bool,
+    /// KeyUpdates received from the server (`assert key_updates`).
+    key_updates_seen: u32,
     /// recv_server_finished installed the server's application read keys (so
     /// half-RTT data can be read before our Finished); send_client_finished
     /// must then leave the read side alone -- a KeyUpdate may have rotated it.
@@ -4405,6 +4416,7 @@ impl Tls13Client {
             captured_nst: None,
             nst_seen: 0,
             key_update_response_pending: false,
+            key_updates_seen: 0,
             server_app_read_keys_installed: false,
             post_server_finished_digest: Vec::new(),
             credential_selected: false,
@@ -4748,6 +4760,7 @@ impl Tls13Client {
         let keys = self.schedule.direction_keys(&new_secret, aead)?;
         self.records.install_read_keys(keys)?;
         self.schedule.server_ap_traffic_secret = Some(new_secret);
+        self.key_updates_seen += 1;
         Ok(())
     }
 
@@ -4904,6 +4917,7 @@ impl Tls13Client {
         let keys = self.schedule.direction_keys(&new_secret, aead)?;
         self.records.install_read_keys(keys)?;
         self.schedule.server_ap_traffic_secret = Some(new_secret);
+        self.key_updates_seen += 1;
         // update_requested: answer with a KeyUpdate of our own before the next
         // application-data record (an explicit `send KeyUpdate` also settles it).
         if request_update == 1 {
@@ -7312,6 +7326,19 @@ pub fn match_server_hello_field(
                     field: "random_suffix".into(),
                     expected: hex(want),
                     observed: hex(tail),
+                });
+            }
+        }
+        // Assert ServerHello.random does not end with these bytes: no
+        // downgrade sentinel from a server negotiating its highest version.
+        ("lacks_random_suffix", FieldValue::Bytes(want)) => {
+            if !want.is_empty() && sh.random.ends_with(want) {
+                let hex = |b: &[u8]| b.iter().map(|x| format!("{:02x}", x)).collect::<String>();
+                return Err(TlsError::MatcherFailed {
+                    message: "ServerHello",
+                    field: "lacks_random_suffix".into(),
+                    expected: format!("a random not ending in {}", hex(want)),
+                    observed: hex(&sh.random),
                 });
             }
         }

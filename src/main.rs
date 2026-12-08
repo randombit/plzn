@@ -2530,6 +2530,12 @@ fn run_multi_case(ctx: &RunCtx, test_name: &str, programs: &[plzn::ir::Program])
             }
         })
         .collect();
+    if let Some(why) = programs
+        .iter()
+        .find_map(|program| missing_shim_feature(&ctx.shim, program))
+    {
+        return skip_result(test_name, why, backend, true, programs.first());
+    }
     // A session with a `uut` block of its own: the shim is told what each
     // connection runs with. One that cannot rebuild its configuration between
     // connections would run them all as the first, and prove nothing.
@@ -2673,9 +2679,36 @@ fn run_multi_case(ctx: &RunCtx, test_name: &str, programs: &[plzn::ir::Program])
     r
 }
 
+/// A step the shim has to take part in and does not list as a feature: the
+/// reason to skip the case, since an older shim would fail on the request
+/// instead of declining it.
+fn missing_shim_feature(
+    shim: &plzn::shim::ShimSpec,
+    program: &plzn::ir::Program,
+) -> Option<String> {
+    let refuses_export = program.steps.iter().any(|step| {
+        matches!(
+            step,
+            plzn::ir::Step::RecvExporter {
+                unavailable: true,
+                ..
+            }
+        )
+    });
+    if refuses_export && !shim.has_feature("exporter_unavailable") {
+        return Some(
+            "recv Exporter { unavailable: true }: this shim cannot report a refused export".into(),
+        );
+    }
+    None
+}
+
 fn run_single_case(ctx: &RunCtx, program: &plzn::ir::Program) -> CaseResult {
     use plzn::shim::{ShimConfig, ShimFactory};
     let backend = ctx.shim.name();
+    if let Some(why) = missing_shim_feature(&ctx.shim, program) {
+        return skip_result(&program.test_id, why, backend, true, Some(program));
+    }
     let mut r = CaseResult {
         total: 1,
         ..Default::default()

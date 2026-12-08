@@ -5377,6 +5377,109 @@ plzn tls "stream/application-data" {
     );
 }
 
+/// `recv Exporter { unavailable: true }`: the UUT must refuse to export.
+#[test]
+fn exporter_may_be_required_to_refuse() {
+    let case = |exporter: &str| {
+        format!(
+            "plzn tls \"exporter/unavailable\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [tls12]\n  }}\n  flow handshake {{\n    \
+             send ClientHello {{ -ext extended_master_secret }}\n    {exporter}\n  }}\n  \
+             expect ok\n}}\n"
+        )
+    };
+    let source = case("recv Exporter { label: \"label\", context: \"\", unavailable: true }");
+    lint_ok(&source);
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert!(programs[0].steps.iter().any(|step| matches!(
+        step,
+        plzn::ir::Step::RecvExporter {
+            unavailable: true,
+            ..
+        }
+    )));
+    let requests = plzn::shim::key_material_for_program(&programs[0], 0);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].kind, "exporter_unavailable");
+
+    let plain = case("recv Exporter { label: \"label\", context: \"\" }");
+    let file = plzn::parse::parse(&plzn::lex::lex(&plain).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert_eq!(
+        plzn::shim::key_material_for_program(&programs[0], 0)[0].kind,
+        "exporter"
+    );
+
+    let not_true = lint_err(&case(
+        "recv Exporter { label: \"label\", unavailable: false }",
+    ));
+    assert!(not_true.contains("takes only `true`"), "{not_true}");
+    let twice = lint_err(&case(
+        "recv Exporter { label: \"label\", unavailable: true, unavailable: true }",
+    ));
+    assert!(
+        twice.contains("duplicate Exporter `unavailable`"),
+        "{twice}"
+    );
+}
+
+/// `lacks_random_suffix` on a ServerHello, once per value to rule out.
+#[test]
+fn server_hello_takes_lacks_random_suffix() {
+    let case = |matchers: &str| {
+        format!(
+            "plzn tls \"matcher/lacks-random-suffix\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [dtls12]\n  }}\n  flow handshake {{\n    \
+             recv ServerHello {{\n{matchers}    }}\n    send AppData\n    recv AppData\n  }}\n  \
+             expect ok\n}}\n"
+        )
+    };
+    lint_ok(&case(
+        "      lacks_random_suffix: [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x01]\n      \
+         lacks_random_suffix: [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x00]\n",
+    ));
+    let wrong_type = lint_err(&case("      lacks_random_suffix: true\n"));
+    assert!(wrong_type.contains("lacks_random_suffix"), "{wrong_type}");
+}
+
+/// `assert key_updates == N` counts the KeyUpdates the peer sent, in either
+/// role, and only where there is a KeyUpdate to count.
+#[test]
+fn assert_key_updates_takes_a_count_in_tls13() {
+    let case = |role: &str, version: &str, assert: &str| {
+        format!(
+            "plzn tls \"assert/key-updates\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut {role} {{\n    versions: [{version}]\n  }}\n  flow handshake {{\n    \
+             send AppData\n    recv AppData\n  }}\n  {assert}\n  expect ok\n}}\n"
+        )
+    };
+    for role in ["server", "client"] {
+        let source = case(role, "tls13", "assert key_updates == 2");
+        lint_ok(&source);
+        let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+        let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+        assert!(
+            programs[0]
+                .asserts
+                .iter()
+                .any(|a| matches!(a, plzn::ir::Assert::KeyUpdates(2))),
+            "{role}"
+        );
+    }
+    lint_ok(&case("server", "tls13", "assert key_updates == 0"));
+
+    let tls12 = lint_err(&case("server", "tls12", "assert key_updates == 0"));
+    assert!(tls12.contains("needs TLS 1.3 or DTLS 1.3"), "{tls12}");
+    let negative = lint_err(&case("server", "tls13", "assert key_updates == -1"));
+    assert!(
+        negative.contains("takes a non-negative count"),
+        "{negative}"
+    );
+    let word = lint_err(&case("server", "tls13", "assert key_updates == true"));
+    assert!(word.contains("takes a non-negative count"), "{word}");
+}
+
 /// A `uut` block inside a session: the test's block with this session's
 /// fields in place of the test's.
 #[test]

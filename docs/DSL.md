@@ -147,7 +147,9 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `dtls_cookie_lifetime_s` and `dtls_restart_handover`, the flow statements
 `expect peer_restarts N` and `expect silence`, and the `message_seq` and
 `record_seq` matchers. Revision 1.3 added `adopt` on
-`recv HelloVerifyRequest` and the `uut` block inside a `session`. A test that
+`recv HelloVerifyRequest`, the `uut` block inside a `session`,
+`assert key_updates == N`, the `lacks_random_suffix` matcher on
+`recv ServerHello`, and `unavailable: true` on `recv Exporter`. A test that
 uses none of these may keep `syntax 1.0`.
 
 ### Credentials
@@ -533,6 +535,7 @@ recv AppData { size: N }
 send EarlyData { size: N }
 recv EarlyData { size: N }
 recv Exporter { label: "label", context: "context", length: N }
+recv Exporter { label: "label", context: "", unavailable: true }
 recv TLSUnique { unavailable: true }
 ```
 
@@ -548,8 +551,11 @@ Early data uses the same size-oriented interface in supported TLS 1.3
 resumption flows. `Exporter` compares locally derived and shim-reported
 exported key material: `label` is required, `context` defaults to `none`, and
 `length` defaults to 32 (accepted range 1–65535). An empty context string is
-distinct from `none`. TLS PRF-reserved labels are rejected. `TLSUnique`
-compares channel-binding data; `unavailable: true` checks its absence.
+distinct from `none`. TLS PRF-reserved labels are rejected. With
+`unavailable: true` the UUT must refuse the export instead (a TLS 1.2 session
+without the extended master secret, RFC 7627 5.4); a shim that cannot report
+a refusal skips the test. `TLSUnique` compares channel-binding data;
+`unavailable: true` checks its absence.
 
 ### Alerts, records, closing, and waiting
 
@@ -983,6 +989,7 @@ Assertions add checks to an otherwise successful outcome match:
 | `assert gcm_nonces_monotonic` | TLS 1.2 explicit GCM nonce ordering |
 | `assert max_datagram_size N` | DTLS datagram bound; positive u32 |
 | `assert new_session_tickets == N` | Observed ticket count; nonnegative integer |
+| `assert key_updates == N` | KeyUpdate messages received from the peer; nonnegative integer; TLS 1.3 or DTLS 1.3 |
 | `assert resumed == true\|false` | Actual resumption state |
 | `assert negotiated.cipher == SUITE` | Negotiated cipher suite |
 | `assert negotiated.early_data_accepted == true\|false` | TLS 1.3 early-data result |

@@ -1,5 +1,5 @@
 plzn tls "server/tls13-auto-key-update-after-records" {
-  syntax 1.0
+  syntax 1.3
   rfc 8446 section 4.6.3
   chain: [default]
   uut server {
@@ -19,5 +19,6 @@ plzn tls "server/tls13-auto-key-update-after-records" {
     recv AppData
     close
   }
+  assert key_updates == 1
   expect ok
 }

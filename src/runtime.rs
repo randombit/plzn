@@ -357,6 +357,21 @@ fn eval_asserts(
                     Some(_) => {}
                 }
             }
+            Assert::KeyUpdates(want) => {
+                let expected = format!("{} KeyUpdate message(s)", want);
+                match client.key_updates_received() {
+                    None => {
+                        return Some((
+                            expected,
+                            "this endpoint does not count KeyUpdates".to_string(),
+                        ));
+                    }
+                    Some(got) if got != *want => {
+                        return Some((expected, format!("{} received", got)));
+                    }
+                    Some(_) => {}
+                }
+            }
             Assert::Resumed(want) => {
                 let expected = format!("resumed == {}", want);
                 match client.negotiated_resumed() {
@@ -1001,6 +1016,22 @@ fn execute_step(
                 app_buffer.clear();
             } else {
                 app_buffer.clear();
+            }
+            Ok(())
+        }
+        Step::RecvExporter {
+            unavailable: true, ..
+        } => {
+            // The shim asks its library for the keying material and answers
+            // with one byte: 1 when the library refused.
+            let got = read_exact_app_data(client, 1, app_buffer)?;
+            if got != [0x01] {
+                return Err(TlsError::MatcherFailed {
+                    message: "Exporter",
+                    field: "availability".into(),
+                    expected: "unavailable".into(),
+                    observed: "UUT exported keying material".into(),
+                });
             }
             Ok(())
         }

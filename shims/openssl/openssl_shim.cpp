@@ -2272,6 +2272,17 @@ void run_connection(const ShimConfig& cfg, SSL_CTX* ctx, uint32_t connection_ind
             SSL_free(ssl);
             throw std::runtime_error("SSL_export_keying_material failed: " + openssl_errors());
          }
+      } else if(request.kind == "exporter_unavailable") {
+         // `recv Exporter { unavailable: true }`: one byte back, 1 when the
+         // library refused to export and 0 when it exported.
+         const unsigned char* context = request.context
+            ? reinterpret_cast<const unsigned char*>(request.context->data()) : nullptr;
+         const size_t context_len = request.context ? request.context->size() : 0;
+         const bool exported = SSL_export_keying_material(
+            ssl, out.data(), out.size(), request.label.data(), request.label.size(),
+            context, context_len, request.context.has_value()) == 1;
+         ERR_clear_error();
+         out.assign(1, exported ? 0x00 : 0x01);
       } else if(request.kind == "tls_unique" || request.kind == "tls_unique_unavailable") {
          const bool available = !(SSL_session_reused(ssl) == 1 && SSL_get_extms_support(ssl) != 1);
          if(request.kind == "tls_unique_unavailable") {
@@ -2445,7 +2456,7 @@ int main(int argc, char* argv[]) {
    for(int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"openssl","features":["connection_configs"]})"
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"openssl","features":["connection_configs","exporter_unavailable"]})"
                    << std::endl;
          return 0;
       } else if(a == "-config" && i + 1 < argc) {

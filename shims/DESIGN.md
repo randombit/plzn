@@ -88,8 +88,12 @@ is resolved against the shim executable's directory. Protocol mismatches,
 malformed output, and a named but unreadable sidecar are setup errors.
 
 `features` is optional and lists the optional parts of this protocol the shim
-implements. plzn skips a test that needs a part the shim does not list. The
-one feature so far is `connection_configs`, described with that field below.
+implements. plzn skips a test that needs a part the shim does not list:
+
+- `connection_configs`, described with that field below.
+- `exporter_unavailable`: the `key_material` kind of that name. The shim asks
+  its library for the exported keying material the request describes and
+  writes one byte: 1 when the library refused, 0 when it exported.
 
 The expectation sidecar lets the project owning the shim carry its local
 compatibility policy without patching plzn's shared suite:
@@ -180,7 +184,9 @@ closes), `shim_shuts_down` (shim closes immediately after handshake).
 from the live library connection and write it before entering that loop. Each
 request carries a zero-based connection index so resumed sessions can be
 checked independently. The runner derives the same value from its own key
-schedule and compares the raw application bytes.
+schedule and compares the raw application bytes. The kinds are `exporter`,
+`tls_unique`, `tls_unique_unavailable` (one byte, 1, when the library offers
+no binding) and, for a shim that lists the feature, `exporter_unavailable`.
 
 ## Config file format
 

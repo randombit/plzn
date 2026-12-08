@@ -180,6 +180,8 @@ pub struct Tls13Server {
     /// A received KeyUpdate asked for reciprocation: send ours before the next
     /// application-data record (RFC 8446 4.6.3).
     key_update_response_pending: bool,
+    /// KeyUpdates received from the client (`assert key_updates`).
+    key_updates_seen: u32,
     client_offered_early_data: bool,
     early_data_accepted: bool,
     early_read_keys_installed: bool,
@@ -333,6 +335,7 @@ impl Tls13Server {
             tickets_issued: 0,
             post_handshake_cert_requests_sent: 0,
             key_update_response_pending: false,
+            key_updates_seen: 0,
             client_offered_early_data: false,
             early_data_accepted: false,
             early_read_keys_installed: false,
@@ -620,6 +623,7 @@ impl Tls13Server {
         let keys = self.schedule.direction_keys(&next, self.aead)?;
         self.records.install_read_keys(keys)?;
         self.schedule.client_ap_traffic_secret = Some(next);
+        self.key_updates_seen += 1;
         Ok(())
     }
 
@@ -2290,6 +2294,9 @@ impl TlsEndpoint for Tls13Server {
     }
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
+    }
+    fn key_updates_received(&self) -> Option<u32> {
+        Some(self.key_updates_seen)
     }
     fn configure_message(&mut self, config: &crate::ir::MessageConfig) -> Result<(), TlsError> {
         config.apply(

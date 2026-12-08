@@ -36,7 +36,7 @@ impl LowerError {
 /// formatting stable and deterministic.
 type Binding = Vec<(String, i64)>;
 
-type ExporterParams = (Vec<u8>, Option<Vec<u8>>, usize);
+type ExporterParams = (Vec<u8>, Option<Vec<u8>>, usize, bool);
 
 fn lookup_binding(b: &[(String, i64)], name: &str) -> Option<i64> {
     b.iter()
@@ -1838,12 +1838,15 @@ fn lower_with_binding(
                 }
                 if msg_name == "Exporter" {
                     match lower_exporter(matchers, binding, *span) {
-                        Ok((label, context, length)) => steps.push(Step::RecvExporter {
-                            label,
-                            context,
-                            length,
-                            span: *span,
-                        }),
+                        Ok((label, context, length, unavailable)) => {
+                            steps.push(Step::RecvExporter {
+                                label,
+                                context,
+                                length,
+                                unavailable,
+                                span: *span,
+                            })
+                        }
                         Err(e) => errors.push(e),
                     }
                     continue;
@@ -2811,6 +2814,29 @@ fn lower_with_binding(
                     }),
                 }
             }
+            // `assert key_updates == N`: the KeyUpdates the peer sent over the
+            // flow, counted wherever they were read.
+            AssertKind::Eq { path, value }
+                if path.parts.len() == 1 && path.parts[0].name == "key_updates" =>
+            {
+                match value {
+                    ast::FieldValue::Int(n) if n.value >= 0 && n.value <= u32::MAX as i64 => {
+                        if version == TlsVersion::Tls13 {
+                            asserts.push(ir::Assert::KeyUpdates(n.value as u32))
+                        } else {
+                            errors.push(LowerError {
+                                span: a.span,
+                                message: "`assert key_updates == N` needs TLS 1.3 or DTLS 1.3"
+                                    .into(),
+                            })
+                        }
+                    }
+                    _ => errors.push(LowerError {
+                        span: a.span,
+                        message: "`assert key_updates == N` takes a non-negative count".into(),
+                    }),
+                }
+            }
             // `assert app_data_records == N`: the application-data records the
             // endpoint received over the flow (a duplicate the peer answered
             // twice shows up as one too many).
@@ -2911,7 +2937,7 @@ fn lower_with_binding(
             AssertKind::Eq { .. } => {
                 errors.push(LowerError {
                     span: a.span,
-                    message: "unsupported equality assertion; available paths are `new_session_tickets`, `resumed`, `negotiated.cipher`, and `negotiated.early_data_accepted`".into(),
+                    message: "unsupported equality assertion; available paths are `new_session_tickets`, `key_updates`, `app_data_records`, `resumed`, `negotiated.cipher`, and `negotiated.early_data_accepted`".into(),
                 });
             }
         }
@@ -3564,6 +3590,7 @@ fn lower_exporter(
     let mut context_seen = false;
     let mut length = 32usize;
     let mut length_seen = false;
+    let mut unavailable = false;
     for field in fields {
         match field.field.name.as_str() {
             "label" if label.is_none() => match &field.value {
@@ -3608,7 +3635,16 @@ fn lower_exporter(
                     }
                 }
             }
-            "label" | "context" | "length" => {
+            "unavailable" if !unavailable => match &field.value {
+                ast::FieldValue::Ident(v) if v.name == "true" => unavailable = true,
+                _ => {
+                    return Err(LowerError {
+                        span: field.span,
+                        message: "Exporter `unavailable` takes only `true`".into(),
+                    });
+                }
+            },
+            "label" | "context" | "length" | "unavailable" => {
                 return Err(LowerError {
                     span: field.span,
                     message: format!("duplicate Exporter `{}` field", field.field.name),
@@ -3618,7 +3654,7 @@ fn lower_exporter(
                 return Err(LowerError {
                     span: field.span,
                     message: format!(
-                        "Exporter takes only `label`, `context`, and `length`, not `{}`",
+                        "Exporter takes only `label`, `context`, `length`, and `unavailable`, not `{}`",
                         other
                     ),
                 });
@@ -3638,7 +3674,7 @@ fn lower_exporter(
             message: "Exporter label collides with a TLS PRF label reserved by RFC 5705".into(),
         });
     }
-    Ok((label, context, length))
+    Ok((label, context, length, unavailable))
 }
 
 fn lower_early_data_size(

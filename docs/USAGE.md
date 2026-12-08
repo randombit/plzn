@@ -476,7 +476,11 @@ plzn tls "usage/check-server-version" {
 When the preset receives the ServerHello, its `legacy_version` must equal
 0x0303, else the test fails with a matcher-mismatch diagnostic. `has_ext: 0xNNNN`
 and `lacks_ext: 0xNNNN` assert an extension's presence or absence;
-`random_suffix: [...]` matches the tail of the server random.
+`random_suffix: [...]` matches the tail of the server random, and
+`lacks_random_suffix: [...]` fails when the random ends with those bytes (a
+server negotiating its highest version sets no downgrade sentinel). Both work
+on a DTLS ServerHello too, and `lacks_random_suffix` may be given once per
+value to rule out.
 
 ### Extension deltas
 
@@ -1741,7 +1745,7 @@ are the things a peer may send unasked:
 
 | connection | let by during a `wait` |
 |---|---|
-| TLS, either role | a post-handshake NewSessionTicket (counted for `assert new_session_tickets`) or KeyUpdate (the read keys follow it) |
+| TLS, either role | a post-handshake NewSessionTicket (counted for `assert new_session_tickets`) or KeyUpdate (the read keys follow it; counted for `assert key_updates`) |
 | DTLS 1.2, `uut client` | a close_notify warning (a clean close in progress) |
 | DTLS 1.2, `uut server` | nothing: a retransmitted flight, a HelloVerifyRequest or application data fails the step. Application data still counts for `assert app_data_records` |
 | DTLS 1.3, `uut client` | an ACK, as well as what TLS 1.3 lets by |
@@ -1965,6 +1969,7 @@ server issues and renews tickets on every connection (see "Sessions").
 | `send AppData [{ size: N, reply: M \| none }] [@ record mutations]` | both | send an exact-size random request (default 32 bytes) asking the shim for M random response bytes (default: the request size) |
 | `recv AppData [{ size: N }]` | both | read application data and check its inferred or explicit response length; a response split over several records is reassembled (N may be a matrix variable) |
 | `recv Exporter { label: "...", context: "..." \| none, length: N }` | TLS/DTLS after Server Finished | independently derive RFC 5705/TLS 1.3 exported keying material on both endpoints and compare every byte; omitted context means no context, while `""` is an explicitly empty context; length defaults to 32 |
+| `recv Exporter { label: "...", context: "...", unavailable: true }` | TLS 1.2 after Server Finished | the UUT must refuse to export: RFC 7627 5.4 forbids exporting from a session without the extended master secret. The shim asks its library and answers with one byte. Botan, OpenSSL and Go shims can report it; the others skip |
 | `recv TLSUnique [{ unavailable: true }]` | TLS 1.0-1.2 | compare the RFC 5929 `tls-unique` binding (the first Finished), including its reversed direction on an EMS resumption; `unavailable: true` requires both APIs to reject it (RFC 7627 non-EMS resumption) |
 | `send EarlyData [{ size: N }] [@ record mutations]` | TLS 1.3 resumed client | send raw random 0-RTT plaintext (default 32 bytes), protected by `client_early_traffic_secret` |
 | `recv EarlyData [{ size: N }]` | TLS 1.3 resumed server | receive 0-RTT plaintext and optionally require its length |
@@ -2100,7 +2105,7 @@ Messages plzn can build as the **client**: `ClientHello`, `ClientKeyExchange`,
 `legacy_version` (u16), `cipher_suite` (u16), `legacy_compression_method` (u8),
 `key_share_group` (u16, the group the server's key share answers with),
 `has_ext` / `lacks_ext` (u16 extension type), `extensions_exactly` (u16 list:
-these extension types and no others, in any order), `random_suffix` (bytes),
+these extension types and no others, in any order), `random_suffix` and `lacks_random_suffix` (bytes),
 `resumed` (`true` / `false`, TLS 1.0-1.2: whether the server echoed the session_id
 plzn's client offered -- a `session_id` capability resumption or, alongside a ticket,
 the fresh id RFC 5077 3.4 has the server echo to signal acceptance),
@@ -2458,6 +2463,7 @@ Post-trace asserts run after an otherwise-passing run:
 | `assert gcm_nonces_unique` | TLS 1.2 AES-GCM/CCM: the explicit nonce (RFC 5288 3) of every record received is distinct |
 | `assert gcm_nonces_monotonic` | the explicit nonces strictly increase (the sequence-number form RFC 5288 suggests; rustls draws a random one per record, so `skip rustls` it) |
 | `assert new_session_tickets == N` | TLS 1.3 client: exactly N post-handshake NewSessionTicket messages arrived over the flow (read by an explicit `recv NewSessionTicket`, absorbed while waiting for another message, or during a `wait`); unlike N repeated `recv NewSessionTicket` steps, an N+1th ticket fails the assert |
+| `assert key_updates == N` | TLS 1.3, either role: exactly N KeyUpdate messages arrived from the peer over the flow (read by an explicit `recv KeyUpdate`, or taken up while another message was awaited or during a `wait`). `== 0` shows a peer with no key limit sends none; an exact count shows it sent no more than the flow reads. A KeyUpdate still unread when the flow ends is not counted, so end the flow on a `recv` |
 | `assert app_data_records == N` | exactly N application-data records arrived from the peer over the whole flow (every content-type-23 record read, including those drained by a `wait`); a replay test asserts the UUT answered a request once and discarded the duplicate it was sent, rather than merely ignoring a second echo (RFC 6347 4.1.2.6) |
 | `assert resumed == true\|false` | TLS/DTLS session: the completed connection used (or did not use) an abbreviated/resumed handshake |
 | `assert negotiated.cipher == SUITE` | the cipher suite selected on the wire, using its registry name (or an unknown numeric value) |

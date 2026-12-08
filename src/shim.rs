@@ -1400,10 +1400,16 @@ pub fn key_material_for_program(
                 label,
                 context,
                 length,
+                unavailable,
                 ..
             } => Some(KeyMaterialConfig {
                 connection,
-                kind: "exporter".into(),
+                kind: if *unavailable {
+                    "exporter_unavailable"
+                } else {
+                    "exporter"
+                }
+                .into(),
                 label: String::from_utf8_lossy(label).into_owned(),
                 context: context
                     .as_ref()
