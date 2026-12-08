@@ -704,8 +704,17 @@ func preserveTLSAlert(raw net.Conn) {
 		return
 	}
 	_ = tcp.CloseWrite()
-	_ = tcp.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
-	_, _ = io.Copy(io.Discard, tcp)
+	// Drain until the peer has been quiet for a moment, or has closed. One
+	// fixed deadline is too short for a peer that is still writing a long
+	// run of records on a loaded machine: it would be reset in the middle,
+	// and lose the alert it had not read yet.
+	buf := make([]byte, 16384)
+	for limit := time.Now().Add(5 * time.Second); time.Now().Before(limit); {
+		_ = tcp.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		if _, err := tcp.Read(buf); err != nil {
+			return
+		}
+	}
 }
 
 func checkExpectations(cfg *config, state tls.ConnectionState) error {
