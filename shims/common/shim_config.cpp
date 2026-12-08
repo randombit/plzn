@@ -371,6 +371,8 @@ ShimConfig ShimConfig::from_json(const JsonValue& root) {
       c.psk_identity_hint_none = is_none("psk_identity_hint");
       c.dtls_max_retransmissions_none = is_none("dtls_max_retransmissions");
       c.verify_prefs_none = is_none("verify_prefs");
+      c.write_after_peer_close = count("write_after_peer_close");
+      c.use_ecc_point_compression = opt_bool(*u, "use_ecc_point_compression");
    }
    c.extended_master_secret = opt_string(root, "extended_master_secret");
    c.encrypt_then_mac = opt_bool(root, "encrypt_then_mac");

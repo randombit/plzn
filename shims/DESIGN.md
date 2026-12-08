@@ -250,6 +250,8 @@ what the older top-level fields (`records_per_traffic_key`,
 | `psk_identity_hint` | `"none"` | a PSK server gives no identity hint |
 | `dtls_max_retransmissions` | `"none"` | no bound on timer retransmissions (a count goes in `dtls.max_retransmissions`) |
 | `verify_prefs` | `"none"` | no signature scheme is acceptable (a list goes in `verify_prefs`) |
+| `write_after_peer_close` | count | TLS 1.3: after the peer's close_notify keep the write side open, write this many one-byte application records, then close |
+| `use_ecc_point_compression` | boolean | TLS 1.2: prefer compressed EC points |
 
 `connection_configs` is sent when a session of the test has a `uut` block of
 its own, and only to a shim that lists the `connection_configs` feature. It

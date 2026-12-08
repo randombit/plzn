@@ -151,8 +151,9 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `assert key_updates == N`, the `lacks_random_suffix` matcher on
 `recv ServerHello`, the `record_version` matcher on `recv ClientHello`,
 `unavailable: true` on `recv Exporter`, the `uut` fields
-`max_useless_records`, `session_ticket_lifetime`, `status_request` and
-`psk_identity_hint`, and the value `none` for `verify_prefs` and
+`max_useless_records`, `session_ticket_lifetime`, `status_request`,
+`psk_identity_hint`, `write_after_peer_close` and
+`use_ecc_point_compression`, and the value `none` for `verify_prefs` and
 `dtls_max_retransmissions`. A test that uses none of these may keep
 `syntax 1.0`.
 

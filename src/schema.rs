@@ -1694,6 +1694,8 @@ pub const UUT_FEATURE_KNOBS: &[(&str, KnobKind)] = &[
     ("psk_identity_hint", KnobKind::NoneOnly),
     ("dtls_max_retransmissions", KnobKind::NoneOnly),
     ("verify_prefs", KnobKind::NoneOnly),
+    ("write_after_peer_close", KnobKind::Count),
+    ("use_ecc_point_compression", KnobKind::Bool),
 ];
 
 pub fn uut_feature_knob(name: &str) -> Option<KnobKind> {

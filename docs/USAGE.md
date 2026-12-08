@@ -814,6 +814,8 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 | `session_ticket_lifetime` | `86400`, ... | the ticket lifetime the UUT's policy asks for, in seconds; `0` = tickets do not expire (Botan only) |
 | `status_request` | `true` / `false` | whether a client UUT offers, and a server UUT answers, the status_request extension (Botan only; `ocsp_stapling` is the server's staple itself) |
 | `psk_identity_hint` | `none` | a PSK server UUT gives no identity hint, so a plain PSK key exchange has no ServerKeyExchange (Botan only) |
+| `write_after_peer_close` | `4`, ... | TLS 1.3: after plzn's close_notify the UUT keeps its write side open (RFC 8446 6.1), writes this many one-byte application records, and closes (Botan only). Read them with `recv AppData { size: 1 }` |
+| `use_ecc_point_compression` | `true` / `false` | TLS 1.2: the UUT prefers compressed EC points in ec_point_formats and for its ECDHE share (Botan only) |
 | `key_update` | `true` / `false` | initiate one post-handshake KeyUpdate before application data (BoringSSL; useful for DTLS 1.3 ACK/epoch tests) |
 | `extended_master_secret` | `require` / `allow` / `off` | RFC 7627 posture; `require` rejects a client without it, `off` never negotiates it |
 | `encrypt_then_mac` | `true` / `false` | negotiate RFC 7366 on CBC suites |
@@ -850,7 +852,7 @@ such control`. What each library can switch:
 | `record_size_limit` | TLS 1.3 | unsupported | unsupported |
 | `max_handshake_message_size` | any | unsupported | unsupported |
 | `records_per_traffic_key` | any | unsupported | unsupported |
-| `max_useless_records`, `session_ticket_lifetime`, `status_request`, `psk_identity_hint`, `verify_prefs: none`, `dtls_max_retransmissions: none` | any | skipped | skipped |
+| `max_useless_records`, `session_ticket_lifetime`, `status_request`, `psk_identity_hint`, `write_after_peer_close`, `use_ecc_point_compression`, `verify_prefs: none`, `dtls_max_retransmissions: none` | any | skipped | skipped |
 | `key_update` | unsupported | unsupported | unsupported |
 | `extended_master_secret` | `require`, `allow` | `allow`, `off` | `require`, `allow` |
 | `encrypt_then_mac` | both | both | `false` only (no CBC) |

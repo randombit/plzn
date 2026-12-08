@@ -411,6 +411,12 @@ class Shim_Policy final : public Botan::TLS::Policy {
          return Botan::TLS::Policy::session_ticket_lifetime();
       }
 
+      // `uut { use_ecc_point_compression: true }`: TLS 1.2 only; TLS 1.3 has
+      // no compressed points and ignores it.
+      bool use_ecc_point_compression() const override {
+         return m_cfg.use_ecc_point_compression.value_or(Botan::TLS::Policy::use_ecc_point_compression());
+      }
+
       // `uut { status_request: false }`: a client does not offer the
       // status_request extension, and a server does not answer it.
       bool support_cert_status_message() const override {
@@ -938,6 +944,11 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
          m_app_bytes_received += data.size();
       }
 
+      // `uut { write_after_peer_close: N }`: the peer's close_notify ends its
+      // sending, not ours (RFC 8446 6.1). Returning false keeps the write
+      // side open; the connection loop then writes and closes.
+      bool tls_peer_closed_connection() override { return !m_cfg.write_after_peer_close.has_value(); }
+
       void tls_alert(Botan::TLS::Alert alert) override {
          // In TLS 1.3 user_canceled is a closure alert, whatever its level
          const bool tls13_user_canceled =
@@ -1260,6 +1271,16 @@ void run_tls_connection(const ShimConfig& cfg,
             chan->renegotiate(true);
          }
 
+         if(callbacks->got_close() && cfg.write_after_peer_close.has_value()) {
+            // One record per byte, so that the peer can count the records
+            // this side protects after it stopped reading.
+            for(uint32_t n = 0; n != *cfg.write_after_peer_close; ++n) {
+               const uint8_t byte = static_cast<uint8_t>('0' + n % 10);
+               chan->send(&byte, 1);
+            }
+            chan->close();
+            break;
+         }
          if(callbacks->handshake_complete() && cfg.app_data.mode == AppDataMode::ShimWrites &&
             !cfg.app_data.send.empty() && chan->is_active()) {
             chan->send(cfg.app_data.send);
@@ -1296,7 +1317,7 @@ int main(int argc, char* argv[]) {
    for(int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable","uut.max_useless_records","uut.session_ticket_lifetime","uut.status_request","uut.psk_identity_hint","uut.dtls_max_retransmissions","uut.verify_prefs"]})"
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable","uut.max_useless_records","uut.session_ticket_lifetime","uut.status_request","uut.psk_identity_hint","uut.dtls_max_retransmissions","uut.verify_prefs","uut.write_after_peer_close","uut.use_ecc_point_compression"]})"
                    << std::endl;
          return 0;
       } else if(a == "-config" && i + 1 < argc) {
@@ -1335,6 +1356,10 @@ int main(int argc, char* argv[]) {
    if((cfg.max_useless_records.has_value() || cfg.max_useless_records_none) &&
       !has_max_useless_records<Botan::TLS::Policy>) {
       plzn::report_unsupported("max_useless_records", "this Botan build has no useless-record limit in its policy");
+   }
+   if(cfg.write_after_peer_close.has_value() && (cfg.is_dtls() || cfg.min_version < 0x0304)) {
+      plzn::report_unsupported("write_after_peer_close",
+                               "only a TLS 1.3 connection stays open for writing after the peer's close_notify");
    }
 #if BOTAN_VERSION_CODE < BOTAN_VERSION_CODE_FOR(3, 13, 0)
    if(cfg.dtls_max_retransmissions_none) {

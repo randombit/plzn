@@ -394,6 +394,10 @@ struct ShimConfig {
       bool psk_identity_hint_none = false;              // a PSK server gives no identity hint
       bool dtls_max_retransmissions_none = false;       // no bound on timer retransmissions
       bool verify_prefs_none = false;                   // no signature scheme is acceptable
+      // After the peer's close_notify: keep the write side open, write this
+      // many one-byte application records, then close.
+      std::optional<uint32_t> write_after_peer_close;
+      std::optional<bool> use_ecc_point_compression;    // prefer compressed EC points (TLS 1.2)
       std::optional<std::string> extended_master_secret;  // "require" | "allow" | "off"
       std::optional<bool> encrypt_then_mac;
       std::optional<bool> middlebox_compat;
