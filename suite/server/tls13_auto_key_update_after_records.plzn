@@ -22,3 +22,32 @@ plzn tls "server/tls13-auto-key-update-after-records" {
   assert key_updates == 1
   expect ok
 }
+
+# The limit counts what the server writes. In the case above the shim writes
+# one record for each one it reads, so a server that counted only the records
+# it read would update its keys at the same point. Here the four records are
+# half-RTT data, written before the server has read a single protected
+# record, and the KeyUpdate comes before its next write.
+plzn tls "server/tls13-auto-key-update-after-records-written" {
+  syntax 1.3
+  rfc 8446 section 5.5
+  chain: [default]
+  uut server {
+    versions: [tls13]
+    records_per_traffic_key: 4
+    half_rtt_data: ["a", "b", "c", "d"]
+    session_tickets: 0
+  }
+  flow handshake until send Finished {
+    recv AppData
+    recv AppData
+    recv AppData
+    recv AppData
+    send Finished
+    send AppData
+    recv KeyUpdate { request_update: update_requested }
+    recv AppData
+  }
+  assert key_updates == 1
+  expect ok
+}

@@ -24,6 +24,9 @@ plzn tls "dtls12/resumed-final-flight-retransmits-after-activation" {
       expect_retransmit
       retransmit_flight
       release_flight
+      # In a resumed handshake the client's flight is the last one. A server
+      # that has it already has nothing to answer the second copy with.
+      wait 200ms
       send AppData
       recv AppData
     }

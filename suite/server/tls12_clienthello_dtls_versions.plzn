@@ -28,6 +28,22 @@ plzn tls "server/tls12-clienthello-dtls-legacy-version" {
   expect alert fatal/decode_error if botan
 }
 
+# The body in the DTLS format as well: the cookie length byte sits where a
+# TLS parser reads the first byte of the cipher suite list length, so the
+# list is empty and the message does not decode (RFC 5246 7.4.1.2). Botan
+# rejects it for the flavor before it gets that far, with the same alert.
+plzn tls "server/tls12-clienthello-dtls-format" {
+  syntax 1.0
+  rfc 5246 section 7.4.1.2
+  chain: [default]
+  uut server { versions: [tls12] }
+  flow {
+    send raw "16 0303 002e 01 00002a fefd 0000000000000000000000000000000000000000000000000000000000000000 00 00 0002 c02b 0100"
+    recv ServerHello
+  }
+  expect alert fatal/decode_error
+}
+
 plzn tls "server/tls12-clienthello-supported-versions-dtls-only" {
   syntax 1.0
   rfc 8446 section 4.2.1
