@@ -248,10 +248,32 @@ struct ShimConfig {
       std::optional<uint16_t> max_version;
       std::vector<uint16_t> connection_versions;
       std::vector<ConnectionEarlyData> connection_early_data;
+      // One whole configuration per connection, sent when a session of the
+      // test has a `uut` block of its own. A shim that lists the
+      // `connection_configs` feature in its --plzn-shim-info builds every
+      // connection from for_connection(), keeping what the process holds
+      // across them (sessions, tickets). plzn sends this to no other shim.
+      std::vector<ShimConfig> connection_configs;
 
-      /** Pin a shim client to the version plzn selected for this connection. */
+      /**
+       * The configuration of one connection: its own entry of
+       * connection_configs if there is one, and for a shim client the version
+       * plzn selected for this connection.
+       */
       ShimConfig for_connection(uint32_t index) const {
          ShimConfig selected = *this;
+         if(index < connection_configs.size()) {
+            selected = connection_configs[index];
+            // The endpoint, the self-check and the per-connection lists are
+            // those of the whole run.
+            selected.runner = runner;
+            selected.shim_id = shim_id;
+            selected.resume_count = resume_count;
+            selected.expect = expect;
+            selected.connection_versions = connection_versions;
+            selected.connection_early_data = connection_early_data;
+         }
+         selected.connection_configs.clear();
          if(!selected.is_server() && index < connection_versions.size()) {
             selected.min_version = connection_versions[index];
             selected.max_version = connection_versions[index];

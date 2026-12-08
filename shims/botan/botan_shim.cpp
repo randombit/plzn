@@ -1233,7 +1233,8 @@ int main(int argc, char* argv[]) {
    for(int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan"})" << std::endl;
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs"]})"
+                   << std::endl;
          return 0;
       } else if(a == "-config" && i + 1 < argc) {
          config_path = argv[++i];
@@ -1470,7 +1471,13 @@ int main(int argc, char* argv[]) {
    try {
       for(uint32_t i = 0; i <= cfg.resume_count; ++i) {
          const auto connection_cfg = cfg.for_connection(i);
-         run_tls_connection(connection_cfg, creds, sessions, rng, i);
+         // A connection with a configuration of its own (a session's `uut`
+         // block) gets credentials built from it. The session manager is the
+         // one thing every connection shares: what an earlier connection
+         // stored there meets this connection's policy.
+         const auto connection_creds =
+            i < cfg.connection_configs.size() ? std::make_shared<Shim_Credentials>(connection_cfg) : creds;
+         run_tls_connection(connection_cfg, connection_creds, sessions, rng, i);
          if(!g_fail_reason.empty()) {
             break;
          }

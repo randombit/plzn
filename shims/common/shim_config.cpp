@@ -134,6 +134,12 @@ ShimConfig ShimConfig::from_json(const JsonValue& root) {
       }
    }
 
+   if(const auto* entries = root.find("connection_configs")) {
+      for(const auto& entry : entries->as_array()) {
+         c.connection_configs.push_back(ShimConfig::from_json(entry));
+      }
+   }
+
    c.cipher_suites = u16_array(root, "cipher_suites");
    c.curves = u16_array(root, "curves");
    c.signing_prefs = u16_array(root, "signing_prefs");

@@ -134,6 +134,10 @@ pub struct Program {
     /// Adversarial server mode: claim that an incompatible prior session was
     /// resumed even though the current-version ClientHello did not offer it.
     pub force_resumption: bool,
+    /// The session has a `uut` block of its own, so `uut` here differs from
+    /// the first session's and the shim has to be told what this connection
+    /// runs with.
+    pub session_uut: bool,
     /// Advertise psk_key_exchange_modes in the TLS 1.3 ClientHello so the
     /// server issues a NewSessionTicket. Set for the initial session of a
     /// resumption test; a realistic client always sends it, but eliciting a

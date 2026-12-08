@@ -2445,7 +2445,8 @@ int main(int argc, char* argv[]) {
    for(int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"openssl"})" << std::endl;
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"openssl","features":["connection_configs"]})"
+                   << std::endl;
          return 0;
       } else if(a == "-config" && i + 1 < argc) {
          config_path = argv[++i];
@@ -2484,7 +2485,22 @@ int main(int argc, char* argv[]) {
       configure_ctx(ctx, cfg);
       for(uint32_t i = 0; i <= cfg.resume_count; ++i) {
          const auto connection_cfg = cfg.for_connection(i);
-         run_connection(connection_cfg, ctx, i);
+         // A connection with a configuration of its own (a session's `uut`
+         // block) gets a context built from it. What must outlive a context
+         // does: tickets are sealed by ticket_key_cb under the shim's own
+         // key, and a client's session is held in g_client_session.
+         SSL_CTX* connection_ctx = ctx;
+         if(i < cfg.connection_configs.size()) {
+            connection_ctx = SSL_CTX_new(method);
+            if(connection_ctx == nullptr) {
+               throw std::runtime_error("SSL_CTX_new failed: " + openssl_errors());
+            }
+            configure_ctx(connection_ctx, connection_cfg);
+         }
+         run_connection(connection_cfg, connection_ctx, i);
+         if(connection_ctx != ctx) {
+            SSL_CTX_free(connection_ctx);
+         }
          if(!g_fail_reason.empty()) {
             break;
          }

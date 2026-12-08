@@ -147,8 +147,8 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `dtls_cookie_lifetime_s` and `dtls_restart_handover`, the flow statements
 `expect peer_restarts N` and `expect silence`, and the `message_seq` and
 `record_seq` matchers. Revision 1.3 added `adopt` on
-`recv HelloVerifyRequest`. A test that uses none of these may keep
-`syntax 1.0`.
+`recv HelloVerifyRequest` and the `uut` block inside a `session`. A test that
+uses none of these may keep `syntax 1.0`.
 
 ### Credentials
 
@@ -785,6 +785,7 @@ session NAME {
   expect OUTCOME
 }
 session NAME [resumes: EARLIER_NAME, version: VERSION, force_resume: BOOL] {
+  uut { FIELD: VALUE ... }
   flow ...
   expect OUTCOME
   assert ...
@@ -793,9 +794,18 @@ session NAME [resumes: EARLIER_NAME, version: VERSION, force_resume: BOOL] {
 
 The square brackets here are **literal syntax** around optional qualifiers.
 Qualifiers are comma-separated; specify each at most once. `resumes` must
-refer to an earlier session. `version` must be enabled in the test's
-`uut.versions`. Omit the qualifier brackets when there are no qualifiers.
-There are no session-local UUT, peer, matrix, or credential blocks.
+refer to an earlier session. `version` must be enabled in the `uut.versions`
+the session runs with. Omit the qualifier brackets when there are no
+qualifiers. There are no session-local peer, matrix, or credential blocks.
+
+A session may have one `uut { ... }` block of its own (since 1.3). It has no
+role and takes the fields of the test's `uut client|server` block, which must
+come before the session. A field it sets replaces the test's value for that
+connection; every other field keeps the test's value, and later sessions
+start from the test's block again. The UUT is one process for the whole
+session sequence, so what it remembers from an earlier connection (a session,
+a ticket) meets the settings of this one. That is the point of the block: it
+tests what an endpoint does with a stored session after its policy changed.
 
 ```plzn
 plzn tls "tls13/ticket-resumption" {

@@ -160,6 +160,32 @@ void test_config_full() {
    check(resumed.early_data_send == 16 && resumed.early_data_expect == 48 && resumed.expect_early_data_accepted == true,
          "per-connection early data");
    check(c.for_connection(0).expect_early_data_accepted == std::nullopt, "initial connection has no early data assertion");
+
+   // A session's own `uut` block: one whole configuration per connection.
+   // The run's endpoint and self-check stay those of the top-level object.
+   const char* per_connection = R"({
+      "role": "server",
+      "runner": { "host": "127.0.0.1", "port": 4433 },
+      "shim_id": 9,
+      "resume_count": 1,
+      "cipher_suites": [49195],
+      "expect": { "cipher": 49195 },
+      "connection_configs": [
+         { "role": "server", "runner": { "host": "127.0.0.1", "port": 1 }, "cipher_suites": [49195] },
+         { "role": "server", "runner": { "host": "127.0.0.1", "port": 1 }, "cipher_suites": [49196],
+           "verify": { "require_client_cert": true }, "expect": { "cipher": 49196 } }
+      ]
+   })";
+   const ShimConfig pc = ShimConfig::from_json(JsonValue::parse(per_connection));
+   check(pc.connection_configs.size() == 2, "connection_configs parsed");
+   const auto second = pc.for_connection(1);
+   check(second.cipher_suites == std::vector<uint16_t>({49196}), "per-connection cipher suites");
+   check(second.verify.require_client_cert, "per-connection client auth");
+   check(!pc.for_connection(0).verify.require_client_cert, "first connection keeps its own policy");
+   check(second.runner.port == 4433 && second.shim_id == 9 && second.resume_count == 1,
+         "per-connection config keeps the run's endpoint");
+   check(second.expect.cipher == 49195, "per-connection config keeps the run's self-check");
+   check(second.connection_configs.empty(), "selected config carries no nested configs");
    check(c.cipher_suites.size() == 2 && c.cipher_suites[0] == 4865, "cipher_suites");
    check(c.curves.size() == 2 && c.curves[1] == 29, "curves");
    check(c.signing_prefs.size() == 2 && c.signing_prefs[0] == 1027, "signing_prefs");

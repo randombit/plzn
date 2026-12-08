@@ -74,6 +74,11 @@ pub struct SessionBlock {
     /// session was resumed. This is an adversarial peer control for checking
     /// that a UUT client rejects a cross-version ServerHello.
     pub force_resume: bool,
+    /// The session's own `uut { ... }` block: the test's `uut` block with the
+    /// fields this session sets in place of the test's. The shim process is
+    /// the same for every session, so what it remembers from an earlier
+    /// connection meets the settings of this one.
+    pub uut: Option<UutBlock>,
     pub flow: Flow,
     pub expect: Expect,
     pub asserts: Vec<AssertLine>,

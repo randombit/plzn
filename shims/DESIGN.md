@@ -76,7 +76,8 @@ The shim must exit successfully and write exactly one JSON object to stdout:
   "protocol": "plzn-shim",
   "protocol_version": 1,
   "name": "mytls",
-  "expectations": "mytls-expectations.json"
+  "expectations": "mytls-expectations.json",
+  "features": ["connection_configs"]
 }
 ```
 
@@ -85,6 +86,10 @@ if`, `skip`, and `xfail` annotations. It may contain ASCII letters, digits,
 periods, dashes, and underscores. `expectations` is optional; a relative path
 is resolved against the shim executable's directory. Protocol mismatches,
 malformed output, and a named but unreadable sidecar are setup errors.
+
+`features` is optional and lists the optional parts of this protocol the shim
+implements. plzn skips a test that needs a part the shim does not list. The
+one feature so far is `connection_configs`, described with that field below.
 
 The expectation sidecar lets the project owning the shim carry its local
 compatibility policy without patching plzn's shared suite:
@@ -222,6 +227,17 @@ For a multi-session shim-client run, `connection_versions` gives the exact wire
 version for each successive connection. The shim must retain its process-wide
 session cache while pinning each client connection to the corresponding entry;
 this is what makes TLS/DTLS cross-version resumption tests deterministic.
+
+`connection_configs` is sent when a session of the test has a `uut` block of
+its own, and only to a shim that lists the `connection_configs` feature. It
+holds one complete configuration object per connection, in order. The shim
+builds each connection from the matching entry and keeps its process, and with
+it every session and ticket it holds, across them: the test is about what the
+library does with a stored session once its policy has changed. The runner
+endpoint, `shim_id`, `resume_count`, `expectations` and the two
+`connection_*` lists of the top-level object apply to the whole run.
+`ShimConfig::for_connection` in `common/plzn_shim.h` returns the configuration
+to use for a connection.
 
 `connection_early_data` optionally supplies one `{ "send": N, "expect": N,
 "accepted": true|false|null }` object per connection. It overrides the

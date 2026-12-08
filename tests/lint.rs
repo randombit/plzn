@@ -5376,3 +5376,70 @@ plzn tls "stream/application-data" {
         "{app_data}"
     );
 }
+
+/// A `uut` block inside a session: the test's block with this session's
+/// fields in place of the test's.
+#[test]
+fn a_session_may_have_a_uut_block_of_its_own() {
+    let case = |test_uut: &str, session_uut: &str| {
+        format!(
+            "plzn tls \"session/uut\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n{test_uut}  \
+             session initial {{\n    flow handshake {{\n      send AppData\n      recv AppData\n      close\n    }}\n    expect ok\n  }}\n  \
+             session again [resumes: initial] {{\n{session_uut}    flow handshake {{\n      send AppData\n      recv AppData\n    }}\n    expect ok\n  }}\n}}\n"
+        )
+    };
+    let test_uut = "  uut server {\n    versions: [tls12]\n    cipher_suites: [ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]\n  }\n";
+    let own = "    uut {\n      cipher_suites: [ECDHE_ECDSA_WITH_AES_256_GCM_SHA384]\n    }\n";
+    let source = case(test_uut, own);
+    lint_ok(&source);
+
+    // Each session is lowered with its own settings; the second session's
+    // block does not leak into the first, and the role and the fields it
+    // leaves alone are the test's.
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert_eq!(programs.len(), 2);
+    let suites = |program: &plzn::ir::Program| program.uut.as_ref().unwrap().cipher_suites.clone();
+    assert_eq!(suites(&programs[0]), vec![0xc02b]);
+    assert_eq!(suites(&programs[1]), vec![0xc02c]);
+    assert!(!programs[0].session_uut);
+    assert!(programs[1].session_uut);
+    assert_eq!(programs[1].subject, programs[0].subject);
+    assert_eq!(programs[1].version, programs[0].version);
+
+    let role = lint_err(&case(
+        test_uut,
+        "    uut server {\n      cipher_suites: [ECDHE_ECDSA_WITH_AES_256_GCM_SHA384]\n    }\n",
+    ));
+    assert!(
+        role.contains("a session's `uut` block takes no role"),
+        "{role}"
+    );
+
+    let twice = lint_err(&case(test_uut, &format!("{own}{own}")));
+    assert!(
+        twice.contains("more than one `uut` block in the same session"),
+        "{twice}"
+    );
+
+    let unknown = lint_err(&case(
+        test_uut,
+        "    uut {\n      no_such_field: 1\n    }\n",
+    ));
+    assert!(
+        unknown.contains("unknown uut field `no_such_field`"),
+        "{unknown}"
+    );
+
+    let repeated = lint_err(&case(
+        test_uut,
+        "    uut {\n      require_client_cert: true\n      require_client_cert: false\n    }\n",
+    ));
+    assert!(repeated.contains("require_client_cert"), "{repeated}");
+
+    let no_test_uut = lint_err(&case("", own));
+    assert!(
+        no_test_uut.contains("which must come before the session"),
+        "{no_test_uut}"
+    );
+}

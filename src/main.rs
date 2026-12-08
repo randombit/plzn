@@ -2530,6 +2530,39 @@ fn run_multi_case(ctx: &RunCtx, test_name: &str, programs: &[plzn::ir::Program])
             }
         })
         .collect();
+    // A session with a `uut` block of its own: the shim is told what each
+    // connection runs with. One that cannot rebuild its configuration between
+    // connections would run them all as the first, and prove nothing.
+    if programs.iter().any(|program| program.session_uut) {
+        if !ctx.shim.has_feature("connection_configs") {
+            return skip_result(
+                test_name,
+                "session uut: this shim cannot change its configuration between the connections of one process".into(),
+                backend,
+                true,
+                programs.first(),
+            );
+        }
+        let mut own = Vec::with_capacity(programs.len());
+        for program in programs {
+            match ShimConfig::for_program(
+                program,
+                Some(&ctx.cert_str),
+                Some(&ctx.key_str),
+                Some(backend),
+            ) {
+                Ok(session_cfg) => own.push(session_cfg),
+                Err(e) => {
+                    return setup_failure_result(
+                        test_name,
+                        backend,
+                        format!("shim configuration: {e}"),
+                    );
+                }
+            }
+        }
+        cfg.connection_configs = own;
+    }
     let factory = match ShimFactory::from_spec_multi(ctx.shim.clone(), cfg, programs.len() as u32) {
         Ok(f) => f,
         Err(e) => {

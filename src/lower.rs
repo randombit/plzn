@@ -410,7 +410,7 @@ fn lower_sessions(test: &Test) -> Result<Vec<Program>, Vec<LowerError>> {
                     continue;
                 }
             }
-            let mut session_uut = test.uut.clone();
+            let mut session_uut = sess.uut.clone().or_else(|| test.uut.clone());
             if let Some(wanted) = &sess.version {
                 let Some(uut) = session_uut.as_mut() else {
                     errors.push(LowerError {
@@ -428,7 +428,7 @@ fn lower_sessions(test: &Test) -> Result<Vec<Program>, Vec<LowerError>> {
                     errors.push(LowerError {
                         span: wanted.span,
                         message: format!(
-                            "session version `{}` is not enabled by the test's `uut.versions`",
+                            "session version `{}` is not enabled by the `uut.versions` this session runs with",
                             wanted.name
                         ),
                     });
@@ -461,6 +461,7 @@ fn lower_sessions(test: &Test) -> Result<Vec<Program>, Vec<LowerError>> {
                     }
                     p.resumes = sess.resumes.as_ref().map(|r| r.name.clone());
                     p.force_resumption = sess.force_resume;
+                    p.session_uut = sess.uut.is_some();
                     p.advertise_psk_modes |= resumed_targets.contains(&sess.name.name);
                     programs.push(p);
                 }
@@ -3255,6 +3256,7 @@ fn lower_with_binding(
         session_name: None,
         resumes: None,
         force_resumption: false,
+        session_uut: false,
         advertise_psk_modes: session_ticket,
         resume_by_session_id,
         resume_psk_ke,
@@ -5893,6 +5895,11 @@ fn audit_named_literals(test: &Test) -> Vec<LowerError> {
     for f in flows {
         for st in &f.steps {
             audit_step(st, &mut errors, &mut vars);
+        }
+    }
+    for u in test.sessions.iter().filter_map(|s| s.uut.as_ref()) {
+        for (d, lit) in &u.numeric_literals {
+            audit_literal(*d, lit.value, lit.span, &mut errors);
         }
     }
     if let Some(u) = &test.uut {

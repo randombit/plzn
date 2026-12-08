@@ -443,7 +443,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.at_ident("session") {
-                sessions.push(self.parse_session_block()?);
+                sessions.push(self.parse_session_block(uut.as_ref())?);
                 continue;
             }
             if self.at_ident("flow") {
@@ -1053,7 +1053,10 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse `session <name> [resumes: <other>, version: tls13, force_resume: true] { ... }`.
-    fn parse_session_block(&mut self) -> Result<SessionBlock, ParseError> {
+    fn parse_session_block(
+        &mut self,
+        test_uut: Option<&crate::ast::UutBlock>,
+    ) -> Result<SessionBlock, ParseError> {
         let start = self.peek().unwrap().span;
         self.bump(); // session
         let name = self.expect_ident()?;
@@ -1104,8 +1107,19 @@ impl<'a> Parser<'a> {
         let mut flow: Option<Flow> = None;
         let mut expect: Option<Expect> = None;
         let mut asserts = Vec::new();
+        let mut uut: Option<crate::ast::UutBlock> = None;
         while !self.at(&Tok::RBrace) && !self.eof() {
             if self.eat(&Tok::Newline) {
+                continue;
+            }
+            if self.at_ident("uut") {
+                if uut.is_some() {
+                    return Err(ParseError {
+                        span: self.peek().unwrap().span,
+                        message: "more than one `uut` block in the same session".into(),
+                    });
+                }
+                uut = Some(self.parse_session_uut_block(test_uut)?);
                 continue;
             }
             if self.at_ident("flow") {
@@ -1153,6 +1167,7 @@ impl<'a> Parser<'a> {
             resumes,
             version,
             force_resume: force_resume.unwrap_or(false),
+            uut,
             flow,
             expect,
             asserts,
@@ -1396,6 +1411,47 @@ impl<'a> Parser<'a> {
             post_handshake_auth: None,
             span: start,
         };
+        self.parse_uut_fields(&mut block)?;
+        let end = self.expect(&Tok::RBrace, "`}` closing uut")?;
+        block.span = start.join(end);
+        Ok(block)
+    }
+
+    /// A session's `uut { ... }`: the test's `uut` block with this session's
+    /// fields in place of the test's. It has no role, which the test's block
+    /// fixes for every session.
+    fn parse_session_uut_block(
+        &mut self,
+        test_uut: Option<&crate::ast::UutBlock>,
+    ) -> Result<crate::ast::UutBlock, ParseError> {
+        let start = self.peek().unwrap().span;
+        self.bump(); // uut
+        if !self.at(&Tok::LBrace) {
+            return Err(ParseError {
+                span: self.peek().map_or(start, |token| token.span),
+                message: "a session's `uut` block takes no role: write `uut { ... }`; the test's `uut client|server` block sets the role for every session".into(),
+            });
+        }
+        let Some(test_uut) = test_uut else {
+            return Err(ParseError {
+                span: start,
+                message: "a session's `uut` block changes the test's `uut client|server` block, which must come before the session".into(),
+            });
+        };
+        self.bump(); // {
+        self.skip_newlines();
+        let mut block = test_uut.clone();
+        // Only this block's own literals are this block's to report on.
+        block.numeric_literals.clear();
+        self.parse_uut_fields(&mut block)?;
+        let end = self.expect(&Tok::RBrace, "`}` closing uut")?;
+        block.span = start.join(end);
+        Ok(block)
+    }
+
+    /// The fields of a `uut` block, up to its closing brace. Each one
+    /// replaces what `block` held for it.
+    fn parse_uut_fields(&mut self, block: &mut crate::ast::UutBlock) -> Result<(), ParseError> {
         let mut seen_fields = std::collections::HashSet::new();
         while !self.at(&Tok::RBrace) && !self.eof() {
             if self.eat(&Tok::Newline) {
@@ -1590,9 +1646,7 @@ impl<'a> Parser<'a> {
             self.eat(&Tok::Comma);
             self.skip_newlines();
         }
-        let end = self.expect(&Tok::RBrace, "`}` closing uut")?;
-        block.span = start.join(end);
-        Ok(block)
+        Ok(())
     }
 
     /// Configuration owned by plzn's endpoint rather than by the UUT.

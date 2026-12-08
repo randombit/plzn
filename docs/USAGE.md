@@ -1044,6 +1044,56 @@ shim client is pinned to that connection's selected version. Captured state is
 tagged with its protocol and version, so plzn never accidentally uses a TLS 1.2
 ticket/master secret in a TLS 1.3 handshake (or vice versa).
 
+A session may change the UUT's policy for its own connection with a `uut`
+block inside the session (syntax 1.3):
+
+```
+plzn tls "usage/session-not-resumed-after-policy-change" {
+  syntax 1.3
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    cipher_suites: [ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]
+  }
+  peer { capabilities: [session_ticket] }
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+  }
+
+  session again [resumes: initial] {
+    uut {
+      cipher_suites: [ECDHE_ECDSA_WITH_AES_256_GCM_SHA384]
+    }
+    flow handshake {
+      recv ServerHello { resumed: false }
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == false
+  }
+}
+```
+
+The block has no role and takes any field of the test's `uut` block. What it
+sets replaces the test's value for that one connection; the next session
+starts from the test's block again. The shim is still one process, so the
+sessions and tickets from the earlier connections are there when the changed
+policy takes effect. Only a shim that can rebuild its configuration between
+connections runs such a test (the Botan and OpenSSL shims do); the others
+skip it. plzn's own endpoint follows the session's block as well: a session
+whose block sets `require_client_cert: true` is lowered with the
+client-authentication handshake. A `flow handshake` in a session that
+`resumes` is the abbreviated handshake, with a fallback to a plain full one
+when the server declines; write the flow out when the full handshake that
+follows a declined resumption has more in it (a CertificateRequest, say).
+
 `assert resumed == true|false` checks the actual abbreviated/full-handshake
 outcome after a successful flow. For adversarial client tests,
 `force_resume: true` may be added to a cross-version session that `resumes`
