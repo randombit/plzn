@@ -2287,6 +2287,20 @@ impl<'a> Parser<'a> {
                 span: start,
             });
         }
+        // `restart resume`: two words, so it is read ahead of the table.
+        if self.at_ident("restart")
+            && matches!(self.peek_at(1), Some(Token { tok: Tok::Ident(s), .. }) if s == "resume")
+        {
+            let start = self.peek().unwrap().span;
+            self.bump();
+            let end = self.peek().unwrap().span;
+            self.bump();
+            self.expect_newline_or_rbrace()?;
+            return Ok(Step::Dtls {
+                op: crate::ir::DtlsOp::RestartResuming,
+                span: start.join(end),
+            });
+        }
         // DTLS flight control (see ir::DtlsOp).
         for (kw, op) in [
             ("discard_flight", crate::ir::DtlsOp::DiscardFlight),
@@ -2606,7 +2620,7 @@ impl<'a> Parser<'a> {
         Err(ParseError {
             span: t.as_ref().map(|t| t.span).unwrap_or(Span::dummy()),
             message: format!(
-                "expected `send`, `recv`, `close`, `wait`, `repeat N {{ ... }}`, `advance_clock`, `expect next_timeout`, `expect no_timeout`, `expect peer_restarts N`, `expect silence`, `set_timeout`, `expect_retransmit`, `resend_flight`, `rotate_cookie_secret`, `renegotiate`, `coalesce {{ ... }}`, `atomic {{ ... }}`, `flush_fragment`, a DTLS flight step (`discard_flight`, `retransmit_flight`, `hold_flight`, `hold_retransmit`, `release_flight`, `replay_flight N`, `pack_replayed_flight N`, `interleave_flight [split]`, `begin_renegotiation`, `restart`, `hvr_flood`), found {}",
+                "expected `send`, `recv`, `close`, `wait`, `repeat N {{ ... }}`, `advance_clock`, `expect next_timeout`, `expect no_timeout`, `expect peer_restarts N`, `expect silence`, `set_timeout`, `expect_retransmit`, `resend_flight`, `rotate_cookie_secret`, `renegotiate`, `coalesce {{ ... }}`, `atomic {{ ... }}`, `flush_fragment`, a DTLS flight step (`discard_flight`, `retransmit_flight`, `hold_flight`, `hold_retransmit`, `release_flight`, `replay_flight N`, `pack_replayed_flight N`, `interleave_flight [split]`, `begin_renegotiation`, `restart [resume]`, `hvr_flood`), found {}",
                 t.as_ref()
                     .map(|t| describe_tok(&t.tok))
                     .unwrap_or_else(|| "end of file".into())

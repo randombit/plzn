@@ -2657,6 +2657,10 @@ pub enum DtlsOp {
     /// epoch 0 on the same 5-tuple (RFC 6347 4.2.8; Botan
     /// `allow_dtls_epoch0_restart`).
     Restart,
+    /// `restart resume`: as `restart`, and the ClientHellos that follow offer
+    /// the session of the association the client gave up: the session ID the
+    /// server chose for it, and its ticket if the server issued one.
+    RestartResuming,
     /// `hvr_flood N max_answers M` (server): after the first ClientHello, send N
     /// HelloVerifyRequests with distinct cookies and require the client to
     /// answer at most M of them (RFC 6347 4.2.1 note; Botan
@@ -2741,6 +2745,7 @@ impl DtlsOp {
             DtlsOp::RetransmitPreviousEpochFinished => "retransmit_previous_epoch Finished".into(),
             DtlsOp::BeginRenegotiation => "begin_renegotiation".into(),
             DtlsOp::Restart => "restart".into(),
+            DtlsOp::RestartResuming => "restart resume".into(),
             DtlsOp::HvrFlood { count, max_answers } => {
                 format!("hvr_flood {} max_answers {}", count, max_answers)
             }

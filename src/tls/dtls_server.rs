@@ -2524,10 +2524,12 @@ impl TlsEndpoint for DtlsServer {
                 }
                 Ok(())
             }
-            DtlsOp::BeginRenegotiation | DtlsOp::Restart => Err(TlsError::Dtls(format!(
-                "`{}` is a DTLS client (`uut server`) step; a server opens a renegotiation with `send HelloRequest`",
-                op.keyword()
-            ))),
+            DtlsOp::BeginRenegotiation | DtlsOp::Restart | DtlsOp::RestartResuming => {
+                Err(TlsError::Dtls(format!(
+                    "`{}` is a DTLS client (`uut server`) step; a server opens a renegotiation with `send HelloRequest`",
+                    op.keyword()
+                )))
+            }
             DtlsOp::SuppressAck
             | DtlsOp::SetMtu(_)
             | DtlsOp::SendAck { .. }

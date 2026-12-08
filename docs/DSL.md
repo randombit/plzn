@@ -152,7 +152,7 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `recv ServerHello`, the `record_version` matcher on `recv ClientHello`,
 `unavailable: true` on `recv Exporter`, the DTLS step
 `pack_replayed_flight N`, `message_seq` on a DTLS 1.2 `send ClientHello`,
-`recv HelloRequest` in DTLS 1.2, the `uut` fields
+`recv HelloRequest` in DTLS 1.2, `restart resume`, the `uut` fields
 `max_useless_records`, `session_ticket_lifetime`, `status_request`,
 `psk_identity_hint`, `write_after_peer_close` and
 `use_ecc_point_compression`, and the value `none` for `verify_prefs` and
@@ -923,7 +923,7 @@ arguments are shown in brackets; `INDICES` means a literal list such as
 | `pack_replayed_flight N` | Append an earlier flight's handshake messages to the pending flight's last record |
 | `map_record_sequences identity`, `map_record_sequences multiply N`, `map_record_sequences xor N` | Select a record-sequence mapping |
 | `set_mtu N` | Change the datagram size limit |
-| `rotate_cookie_secret`, `restart` | Cookie-key or endpoint lifecycle control |
+| `rotate_cookie_secret`, `restart [resume]` | Cookie-key or endpoint lifecycle control; `resume` (since 1.3) offers the session of the association given up |
 | `suppress_ack`, `expect_ack` | DTLS 1.3 ACK controls |
 | `send_ack SELECTION [outer_epoch N] [overflow_epoch]` | DTLS 1.3 ACK emission control |
 | `send_previous_epoch Finished`, `retransmit_previous_epoch Finished` | DTLS 1.3 previous-epoch Finished controls |

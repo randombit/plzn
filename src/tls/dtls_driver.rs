@@ -282,6 +282,10 @@ pub struct DtlsClient {
     prior_master_secret: Option<Vec<u8>>,
     advertise_session_ticket: bool,
     captured_ticket: Option<Vec<u8>>,
+    /// The session ID the server chose in the last full handshake, and the
+    /// one the ClientHello offers: empty until `restart resume` sets it.
+    server_session_id: Vec<u8>,
+    session_id_offer: Vec<u8>,
     /// Set once the post-ServerHello flight proves that the server accepted
     /// the offered ticket and entered the abbreviated handshake.
     resumed: bool,
@@ -376,6 +380,8 @@ impl DtlsClient {
             prior_master_secret: cfg.prior_master_secret,
             advertise_session_ticket: cfg.advertise_session_ticket,
             captured_ticket: None,
+            server_session_id: Vec::new(),
+            session_id_offer: Vec::new(),
             resumed: false,
         }
     }
@@ -967,7 +973,7 @@ impl DtlsClient {
         let mut ch = DtlsClientHello {
             client_version: DTLS12_WIRE_U16,
             random: self.client_random,
-            session_id: vec![],
+            session_id: self.session_id_offer.clone(),
             cookie: cookie.to_vec(),
             cipher_suites: self.offer.clone(),
             compression_methods: vec![0x00],
@@ -1987,6 +1993,7 @@ impl DtlsClient {
         }
         let sh = parse_server_hello(&msg.body)
             .map_err(|e| TlsError::Dtls(format!("bad ServerHello: {:?}", e)))?;
+        self.server_session_id = sh.session_id.clone();
         // `recv ServerHello { ... }` matchers: the DTLS ServerHello body has
         // the TLS layout, so the TLS codec and the TLS matchers apply as is.
         if self
@@ -3087,6 +3094,37 @@ impl TlsEndpoint for DtlsClient {
             DtlsOp::Restart => {
                 self.flush()?;
                 self.restart();
+                Ok(())
+            }
+            DtlsOp::RestartResuming => {
+                self.flush()?;
+                // The session is that of the last handshake completed.
+                let master = self
+                    .reneg_keys
+                    .as_ref()
+                    .or(self.keys.as_ref())
+                    .map(|keys| keys.master.clone())
+                    .ok_or_else(|| {
+                        TlsError::Dtls(
+                            "`restart resume` before a handshake has completed: there is no \
+                             session to offer"
+                                .into(),
+                        )
+                    })?;
+                let session_id = std::mem::take(&mut self.server_session_id);
+                let ticket = self.captured_ticket.take();
+                if session_id.is_empty() && ticket.is_none() {
+                    return Err(TlsError::Dtls(
+                        "`restart resume`: the server gave the session neither an ID nor a ticket"
+                            .into(),
+                    ));
+                }
+                self.restart();
+                self.prior_master_secret = Some(master);
+                self.session_id_offer = session_id;
+                if ticket.is_some() {
+                    self.session_ticket = ticket;
+                }
                 Ok(())
             }
             DtlsOp::HvrFlood { .. } => Err(TlsError::Dtls(

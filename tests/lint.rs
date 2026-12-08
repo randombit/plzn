@@ -5430,6 +5430,35 @@ fn client_hello_message_seq_override_is_dtls12_and_explicit() {
     );
 }
 
+/// `restart resume` is one step of two words.
+#[test]
+fn restart_may_resume() {
+    let case = |step: &str| {
+        format!(
+            "plzn tls \"dtls/restart-resume\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [dtls12]\n    dtls_epoch0_restart: true\n  }}\n  \
+             flow handshake after recv Finished {{\n    {step}\n    send ClientHello\n    \
+             recv HelloVerifyRequest\n    send ClientHello\n    recv ServerHello\n    \
+             recv ChangeCipherSpec\n    recv Finished\n    send ChangeCipherSpec\n    \
+             send Finished\n    send AppData\n    recv AppData\n  }}\n  expect ok\n  \
+             assert resumed == true\n}}\n"
+        )
+    };
+    let source = case("restart resume");
+    lint_ok(&source);
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert!(programs[0].steps.iter().any(|step| matches!(
+        step,
+        plzn::ir::Step::Dtls {
+            op: plzn::ir::DtlsOp::RestartResuming,
+            ..
+        }
+    )));
+    let err = lint_err(&case("restart again"));
+    assert!(err.contains("parse error"), "{err}");
+}
+
 /// `recv HelloRequest` in DTLS 1.2 takes the two matchers on how a message
 /// arrived, and nothing else.
 #[test]
