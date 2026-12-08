@@ -1,0 +1,39 @@
+# A server in the middle of a renegotiation has a handshake pending and an
+# association established at epoch 1. Records at epoch 0 belong to neither:
+# they are unprotected, and the renegotiation runs under the epoch 1 keys.
+# The three forged here are application data, a ChangeCipherSpec whose body
+# is not 0x01, and a handshake header for a message type that does not exist.
+# None may be answered, delivered to the application, or allowed to end the
+# association or the renegotiation (RFC 6347 4.1.2.7).
+#
+# No cookie exchange: with one, OpenSSL and LibreSSL do not complete a DTLS
+# renegotiation at all (see dtls12/renegotiation).
+plzn tls "dtls12/server-ignores-forged-epoch0-records-during-renegotiation" {
+  syntax 1.2
+  rfc 6347 section 4.1.2.7
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    renegotiation: client
+    dtls_require_cookie: false
+  }
+  flow handshake after recv Finished {
+    begin_renegotiation
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    send raw "17 fefd 0000 000000000032 0004" + "deadbeef"
+    send raw "14 fefd 0000 000000000007 0001" + "02"
+    send raw "16 fefd 0000 000000000008 000c" + "ff 000000 0000 000000 000000"
+    expect silence
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  assert app_data_records == 1
+  expect ok
+}

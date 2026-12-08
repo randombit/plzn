@@ -1,0 +1,30 @@
+# The server has finished and its final flight is lost. Before the client's
+# timer fires, a forged record arrives at epoch 0: the first byte of a
+# Finished, at the message_seq of the client's Finished. Epoch 0 is
+# unprotected, so anyone on the path could have sent it.
+#
+# The client then retransmits its final flight. Its Finished is under epoch 1
+# and arrives for the same message_seq as the forged fragment, with a
+# different fragment layout. That must not read as an inconsistent
+# reassembly, which would close an association both sides hold keys for: the
+# server answers with its final flight, as for any retransmission
+# (RFC 6347 4.2.4).
+plzn tls "dtls12/server-keeps-association-after-forged-epoch0-finished-fragment" {
+  syntax 1.2
+  rfc 6347 section 4.1.2.7
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+  }
+  flow handshake after send Finished {
+    discard_flight
+    send raw "16 fefd 0000 fffffffffffe 000d" + "14 00000c 0003 000000 000001" + "00"
+    expect silence
+    retransmit_flight
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
