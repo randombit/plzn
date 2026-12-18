@@ -205,6 +205,19 @@ plzn tls "dtls12/clienthello-tls-record-version-stray-before-flight" {
 # format, ie without the cookie field, so it parses. A DTLS server must not
 # take it as an offer of TLS 1.2: that would select a stream TLS version on
 # the datagram connection and skip the cookie exchange (RFC 6347 4.2.1).
+#
+# Read as a DTLS ClientHello the body does not parse: the byte where the
+# cookie length belongs is the first byte of the cipher_suites length, zero,
+# and what follows is no cipher suite list. A server that parses the whole
+# message answers decode_error.
+#
+# OpenSSL answers with a HelloVerifyRequest. With SSL_OP_COOKIE_EXCHANGE set
+# and no DTLS 1.3, tls_process_client_hello stops at a ClientHello with an
+# empty cookie before it reads the rest or looks at the version, so as to
+# spend nothing on a client that has not returned a cookie yet. That asks for
+# a cookie this format has no field to return, and selects nothing. The step
+# that reads the answer is therefore `recv HelloVerifyRequest`: OpenSSL's
+# passes it, and everyone else's alert fails it as that alert.
 plzn tls "dtls12/clienthello-tls-legacy-version-tls-format" {
   syntax 1.0
   rfc 6347 section 4.2.1
@@ -214,10 +227,8 @@ plzn tls "dtls12/clienthello-tls-legacy-version-tls-format" {
   }
   flow {
     send raw "16 fefd 0000 000000000000 0056 01 00004a 0000 000000 00004a 0303 1111111111111111111111111111111111111111111111111111111111111111 00 0002 c02b 0100 001f 000a000400020017 000b00020100 000d000400020403 00170000 ff01000100"
-    wait 100ms
+    recv HelloVerifyRequest
   }
-  expect alert fatal/protocol_version
+  expect alert fatal/decode_error
   expect ok if openssl
-  expect alert fatal/decode_error if libressl
-  expect alert fatal/decode_error if botan
 }

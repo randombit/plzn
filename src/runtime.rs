@@ -357,6 +357,21 @@ fn eval_asserts(
                     Some(_) => {}
                 }
             }
+            Assert::KeyUpdates(want) => {
+                let expected = format!("{} KeyUpdate message(s)", want);
+                match client.key_updates_received() {
+                    None => {
+                        return Some((
+                            expected,
+                            "this endpoint does not count KeyUpdates".to_string(),
+                        ));
+                    }
+                    Some(got) if got != *want => {
+                        return Some((expected, format!("{} received", got)));
+                    }
+                    Some(_) => {}
+                }
+            }
             Assert::Resumed(want) => {
                 let expected = format!("resumed == {}", want);
                 match client.negotiated_resumed() {
@@ -990,7 +1005,15 @@ fn execute_step(
             }
             Ok(())
         }
-        Step::RecvAppData { size, .. } => {
+        Step::RecvAppData {
+            size,
+            record_length,
+            ..
+        } => {
+            if record_length.is_some() {
+                // Only the records this step reads count.
+                client.take_app_data_record_lengths();
+            }
             let want = (*size).or(expected_replies.pop_front());
             if let Some(want) = want {
                 read_exact_app_data(client, want, app_buffer)?;
@@ -1001,6 +1024,37 @@ fn execute_step(
                 app_buffer.clear();
             } else {
                 app_buffer.clear();
+            }
+            if let Some(want) = record_length {
+                let read = client.take_app_data_record_lengths().unwrap_or_default();
+                if read != [*want] {
+                    return Err(TlsError::MatcherFailed {
+                        message: "AppData",
+                        field: "record_length".into(),
+                        expected: format!("one record of length {want}"),
+                        observed: match read.as_slice() {
+                            [] => "no record read by this step".into(),
+                            [one] => format!("one record of length {one}"),
+                            many => format!("{} records, of lengths {many:?}", many.len()),
+                        },
+                    });
+                }
+            }
+            Ok(())
+        }
+        Step::RecvExporter {
+            unavailable: true, ..
+        } => {
+            // The shim asks its library for the keying material and answers
+            // with one byte: 1 when the library refused.
+            let got = read_exact_app_data(client, 1, app_buffer)?;
+            if got != [0x01] {
+                return Err(TlsError::MatcherFailed {
+                    message: "Exporter",
+                    field: "availability".into(),
+                    expected: "unavailable".into(),
+                    observed: "UUT exported keying material".into(),
+                });
             }
             Ok(())
         }
@@ -1084,7 +1138,7 @@ fn execute_step(
             None => client.close(),
         },
         Step::RecvAlert { level, code, .. } => client.recv_alert(*level, *code),
-        Step::Wait { millis, .. } => client.probe(*millis),
+        Step::Wait { millis, .. } => client.wait(*millis),
         Step::AdvanceClock { nanos, .. } => client.advance_clock(*nanos),
         Step::ExpectNextTimeout { nanos, .. } => client.expect_next_timeout(Some(*nanos)),
         Step::ExpectNoTimeout { .. } => client.expect_next_timeout(None),
@@ -1154,6 +1208,7 @@ fn protocol_verdict(error: &TlsError) -> bool {
             | TlsError::FinishedMismatch
             | TlsError::SignatureVerificationFailed
             | TlsError::UnexpectedHandshake { .. }
+            | TlsError::NotSilent(_)
             | TlsError::ServerChoseUnsupportedSuite(_)
             | TlsError::ServerChoseUnofferedSuite(_)
             | TlsError::ServerChoseUnsupportedSigScheme(_)

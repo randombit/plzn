@@ -67,6 +67,23 @@ use crate::transport::UutTransport;
 
 const DTLS12_WIRE_U16: u16 = 0xFEFD;
 
+/// The name of a handshake message a DTLS 1.2 server sends, for a report.
+fn handshake_type_name(msg_type: u8) -> String {
+    match msg_type {
+        crate::tls::codec::HS_HELLO_REQUEST => "HelloRequest".into(),
+        HS_SERVER_HELLO => "ServerHello".into(),
+        HS_HELLO_VERIFY_REQUEST => "HelloVerifyRequest".into(),
+        crate::tls::codec::HS_NEW_SESSION_TICKET => "NewSessionTicket".into(),
+        crate::tls::codec::HS_CERTIFICATE => "Certificate".into(),
+        crate::tls::codec::HS_SERVER_KEY_EXCHANGE => "ServerKeyExchange".into(),
+        crate::tls::codec::HS_CERTIFICATE_REQUEST => "CertificateRequest".into(),
+        crate::tls::codec::HS_SERVER_HELLO_DONE => "ServerHelloDone".into(),
+        HS_FINISHED => "Finished".into(),
+        crate::tls::codec::HS_CERTIFICATE_STATUS => "CertificateStatus".into(),
+        other => format!("handshake message type {}", other),
+    }
+}
+
 enum Kex {
     Psk {
         identity: Vec<u8>,
@@ -253,6 +270,9 @@ pub struct DtlsClient {
     // Renegotiation (RFC 5746): true while running a second handshake. The
     // previous handshake's Finished verify_data binds the renegotiation_info.
     renegotiating: bool,
+    /// The server asked for the next handshake with a HelloRequest, which is
+    /// that handshake's message 0 (RFC 6347 4.2.2): its ServerHello is 1.
+    hello_request_seen: bool,
     last_client_verify_data: Vec<u8>,
     last_server_verify_data: Vec<u8>,
 
@@ -262,6 +282,10 @@ pub struct DtlsClient {
     prior_master_secret: Option<Vec<u8>>,
     advertise_session_ticket: bool,
     captured_ticket: Option<Vec<u8>>,
+    /// The session ID the server chose in the last full handshake, and the
+    /// one the ClientHello offers: empty until `restart resume` sets it.
+    server_session_id: Vec<u8>,
+    session_id_offer: Vec<u8>,
     /// Set once the post-ServerHello flight proves that the server accepted
     /// the offered ticket and entered the abbreviated handshake.
     resumed: bool,
@@ -349,12 +373,15 @@ impl DtlsClient {
             reneg_keys: None,
             negotiated_suite: 0,
             renegotiating: false,
+            hello_request_seen: false,
             last_client_verify_data: Vec::new(),
             last_server_verify_data: Vec::new(),
             session_ticket: cfg.session_ticket,
             prior_master_secret: cfg.prior_master_secret,
             advertise_session_ticket: cfg.advertise_session_ticket,
             captured_ticket: None,
+            server_session_id: Vec::new(),
+            session_id_offer: Vec::new(),
             resumed: false,
         }
     }
@@ -418,8 +445,10 @@ impl DtlsClient {
         self.hello_template = None;
         self.hvr_cookie = None;
         self.stashed_server_hello = None;
-        // Inbound message_seq also restarts at 0.
-        self.reassembler = Reassembler::new();
+        // Inbound message_seq also restarts at 0, and a HelloRequest that
+        // asked for this handshake was its message 0.
+        let server_first = u16::from(std::mem::take(&mut self.hello_request_seen));
+        self.reassembler = Reassembler::with_next_seq(server_first);
         self.pending_handshakes.clear();
         self.pending_records.clear();
         self.reneg_keys = None;
@@ -444,8 +473,21 @@ impl DtlsClient {
         self.send_flight(&dg)?;
         self.last_flushed = Some(dg.clone());
         self.flight_history.push(dg);
-        self.last_flight_records = std::mem::take(&mut self.flight_records);
+        self.note_flight_records();
         Ok(())
+    }
+
+    /// The pending flight has gone out, or been set aside: what a
+    /// retransmission resends is now this flight. Application data is not
+    /// part of a flight and is never retransmitted (RFC 6347 4.2.4), so a
+    /// client that has written since still resends its last handshake flight
+    /// when the server's timer asks for it.
+    fn note_flight_records(&mut self) {
+        let mut records = std::mem::take(&mut self.flight_records);
+        records.retain(|record| record.0 != CONTENT_TYPE_APP_DATA);
+        if !records.is_empty() {
+            self.last_flight_records = records;
+        }
     }
 
     fn send_flight(&mut self, flight: &[u8]) -> Result<(), TlsError> {
@@ -931,7 +973,7 @@ impl DtlsClient {
         let mut ch = DtlsClientHello {
             client_version: DTLS12_WIRE_U16,
             random: self.client_random,
-            session_id: vec![],
+            session_id: self.session_id_offer.clone(),
             cookie: cookie.to_vec(),
             cipher_suites: self.offer.clone(),
             compression_methods: vec![0x00],
@@ -978,6 +1020,21 @@ impl DtlsClient {
     }
 
     fn send_client_hello(&mut self) -> Result<(), TlsError> {
+        // `send ClientHello { message_seq: N }`: this ClientHello goes out
+        // at N, and the messages after it count on from there.
+        let chosen_seq = collect_overrides(&self.send_overrides, MessageKind::ClientHello)
+            .iter()
+            .find_map(|ov| match (ov.field.as_str(), &ov.value) {
+                ("message_seq", FieldValue::U16(seq)) => Some(*seq),
+                _ => None,
+            });
+        if let Some(seq) = chosen_seq {
+            self.client_next_msg_seq = seq;
+            // The answer is numbered as the ClientHello is (RFC 6347 4.2.2,
+            // as erratum 5186 reads it), so that is where the server's
+            // messages are expected from now on.
+            self.reassembler = Reassembler::with_next_seq(seq);
+        }
         if !self.first_ch_sent {
             // CH1: no cookie, message_seq 0. Not committed to the transcript
             // until we learn whether the server demands a cookie exchange.
@@ -1651,6 +1708,37 @@ impl DtlsClient {
         Ok(true)
     }
 
+    /// `recv HelloRequest` (RFC 5246 7.4.1.1): the server asks for a
+    /// renegotiation. It is the first message of the server's next handshake,
+    /// so it is numbered 0 and the ServerHello after it 1 (RFC 6347 4.2.2).
+    /// It is in no handshake hash.
+    fn recv_hello_request(&mut self) -> Result<(), TlsError> {
+        use crate::tls::codec::HS_HELLO_REQUEST;
+        self.flush()?;
+        self.reassembler = Reassembler::new();
+        self.pending_handshakes.clear();
+        let msg = self.recv_message(&[HS_HELLO_REQUEST])?;
+        let record_seq = self.last_message_record_seq;
+        if !msg.body.is_empty() {
+            return Err(TlsError::MatcherFailed {
+                message: "HelloRequest",
+                field: "body".into(),
+                expected: "empty".into(),
+                observed: format!("{} bytes", msg.body.len()),
+            });
+        }
+        for m in self.matchers_for(MessageKind::HelloRequest) {
+            if !Self::match_sequence_field("HelloRequest", &m, msg.message_seq, record_seq)? {
+                return Err(TlsError::UnknownFieldOverride {
+                    message: "HelloRequest",
+                    field: m.field.clone(),
+                });
+            }
+        }
+        self.hello_request_seen = true;
+        Ok(())
+    }
+
     /// A `recv HelloVerifyRequest { ... }` that says what the message is to
     /// look like does not pass on a server that sent none.
     fn require_hvr_if_matched(&self) -> Result<(), TlsError> {
@@ -1710,6 +1798,8 @@ impl DtlsClient {
                         });
                     }
                 }
+                // What the client does with the message, not a property of it.
+                ("adopt", FieldValue::Ident(_)) => {}
                 _ => {
                     return Err(TlsError::UnknownFieldOverride {
                         message: "HelloVerifyRequest",
@@ -1731,6 +1821,9 @@ impl DtlsClient {
         // bytes and is idempotent, so accept it at whatever message_seq arrives
         // rather than pinning the reassembler, then expect the ServerHello at
         // the seq after it.
+        if self.hvr_is_not_adopted() {
+            return self.recv_unadopted_hvr();
+        }
         if self.hvr_cookie.is_some() {
             return self.recv_rechallenge_hvr();
         }
@@ -1744,8 +1837,9 @@ impl DtlsClient {
             self.check_hvr_matchers(hvr.server_version, &hvr.cookie, msg.message_seq, record_seq)?;
             self.hvr_cookie = Some(hvr.cookie);
             self.pending_ch = None; // CH1 is excluded from the transcript
-            // The server's next message_seq restarts at 1 (HVR was 0).
-            self.reassembler = Reassembler::with_next_seq(1);
+            // The server's flight follows the HelloVerifyRequest: 1, after
+            // an HVR at 0.
+            self.reassembler = Reassembler::with_next_seq(msg.message_seq.wrapping_add(1));
             self.pending_handshakes.clear();
             self.pending_records.clear();
         } else {
@@ -1753,6 +1847,59 @@ impl DtlsClient {
             self.stashed_server_hello = Some((msg, record_seq));
         }
         Ok(())
+    }
+
+    /// `recv HelloVerifyRequest { adopt: false }`.
+    fn hvr_is_not_adopted(&self) -> bool {
+        self.matchers_for(MessageKind::HelloVerifyRequest)
+            .iter()
+            .any(|m| m.field == "adopt" && matches!(&m.value, FieldValue::Ident(v) if v == "false"))
+    }
+
+    /// Read a HelloVerifyRequest that answers a ClientHello this client has
+    /// moved past: one that was delayed in the network, or replayed. A real
+    /// client drops such a message. Here it is matched like any other and
+    /// then dropped, so the cookie, the ClientHello awaiting its answer, the
+    /// flight a retransmission resends and the expected message_seq are all
+    /// as they were. The next unread record has to be that HelloVerifyRequest.
+    fn recv_unadopted_hvr(&mut self) -> Result<(), TlsError> {
+        self.flush()?;
+        let expected = |observed: String| TlsError::MatcherFailed {
+            message: "HelloVerifyRequest",
+            field: "message".into(),
+            expected: "a HelloVerifyRequest".into(),
+            observed,
+        };
+        if let Some((msg, _)) = self.pending_handshakes.front() {
+            return Err(expected(format!(
+                "{} (message_seq {})",
+                handshake_type_name(msg.msg_type),
+                msg.message_seq
+            )));
+        }
+        if self.pending_records.is_empty() {
+            self.read_datagram_into_pending()?;
+        }
+        let Some((ct, epoch, seq, body)) = self.pending_records.pop() else {
+            return Err(expected("nothing".into()));
+        };
+        if ct == crate::tls::codec::CONTENT_TYPE_ALERT {
+            if let Some((level, description)) = self.decode_alert(epoch, seq, &body) {
+                return Err(TlsError::Alert { level, description });
+            }
+        }
+        let unfragmented_hvr = ct == CONTENT_TYPE_HANDSHAKE
+            && epoch == 0
+            && body.len() >= DTLS_HANDSHAKE_HEADER_LEN
+            && body[0] == HS_HELLO_VERIFY_REQUEST;
+        if !unfragmented_hvr {
+            return Err(expected(Self::describe_record(ct, epoch, seq, &body)));
+        }
+        let hdr = DtlsHandshakeHeader::parse(&body[..DTLS_HANDSHAKE_HEADER_LEN])
+            .map_err(|e| TlsError::Dtls(format!("bad hs header: {:?}", e)))?;
+        let hvr = parse_hello_verify_request(&body[DTLS_HANDSHAKE_HEADER_LEN..])
+            .map_err(|e| TlsError::Dtls(format!("bad HelloVerifyRequest: {:?}", e)))?;
+        self.check_hvr_matchers(hvr.server_version, &hvr.cookie, hdr.message_seq, seq)
     }
 
     /// Read a re-challenge HelloVerifyRequest at any message_seq (see
@@ -1846,6 +1993,7 @@ impl DtlsClient {
         }
         let sh = parse_server_hello(&msg.body)
             .map_err(|e| TlsError::Dtls(format!("bad ServerHello: {:?}", e)))?;
+        self.server_session_id = sh.session_id.clone();
         // `recv ServerHello { ... }` matchers: the DTLS ServerHello body has
         // the TLS layout, so the TLS codec and the TLS matchers apply as is.
         if self
@@ -2539,6 +2687,103 @@ impl DtlsClient {
         }
     }
 
+    /// What a record the peer sent amounts to, for the report of a `wait` or an
+    /// `expect silence` that found it unread. The header of an epoch 0
+    /// handshake record is in the clear and names the message.
+    fn describe_record(ct: u8, epoch: u16, seq: u64, body: &[u8]) -> String {
+        let kind = match ct {
+            crate::tls::codec::CONTENT_TYPE_CCS => "ChangeCipherSpec".to_string(),
+            CONTENT_TYPE_ALERT => "an alert that does not decode".to_string(),
+            CONTENT_TYPE_APP_DATA => "application data".to_string(),
+            CONTENT_TYPE_HANDSHAKE if epoch == 0 && body.len() >= DTLS_HANDSHAKE_HEADER_LEN => {
+                match DtlsHandshakeHeader::parse(&body[..DTLS_HANDSHAKE_HEADER_LEN]) {
+                    Ok(hdr) => format!(
+                        "{} (message_seq {})",
+                        handshake_type_name(hdr.msg_type),
+                        hdr.message_seq
+                    ),
+                    Err(_) => "a handshake record".to_string(),
+                }
+            }
+            CONTENT_TYPE_HANDSHAKE => "a protected handshake record".to_string(),
+            other => format!("a record of content type {}", other),
+        };
+        format!("{} [epoch {}, record_seq {}]", kind, epoch, seq)
+    }
+
+    /// Add what a datagram carries to the list of what the peer sent unread.
+    fn describe_datagram(dg: &[u8], unread: &mut Vec<String>) {
+        let mut off = 0;
+        while off < dg.len() {
+            let Ok((hdr, body, consumed)) = parse_record(&dg[off..]) else {
+                unread.push(format!(
+                    "{} bytes that are not a DTLS record",
+                    dg.len() - off
+                ));
+                return;
+            };
+            unread.push(Self::describe_record(
+                hdr.content_type,
+                hdr.epoch,
+                hdr.sequence_number,
+                body,
+            ));
+            off += consumed;
+        }
+    }
+
+    /// What earlier receive steps took off the wire and left unread: the peer
+    /// sent it and no step asked for it. Looking uses it up. An alert among
+    /// it is returned as the alert.
+    fn take_unread(&mut self) -> Result<Vec<String>, TlsError> {
+        let mut unread: Vec<String> = self
+            .pending_handshakes
+            .drain(..)
+            .map(|(message, record_seq)| {
+                format!(
+                    "{} (message_seq {}) [epoch 0, record_seq {}]",
+                    handshake_type_name(message.msg_type),
+                    message.message_seq,
+                    record_seq
+                )
+            })
+            .collect();
+        // `pending_records` is popped from the end, so wire order is reversed.
+        let records = std::mem::take(&mut self.pending_records);
+        for (ct, epoch, seq, body) in records.iter().rev() {
+            if *ct == CONTENT_TYPE_ALERT {
+                if let Some((level, description)) = self.decode_alert(*epoch, *seq, body) {
+                    return Err(TlsError::Alert { level, description });
+                }
+            }
+            unread.push(Self::describe_record(*ct, *epoch, *seq, body));
+        }
+        Ok(unread)
+    }
+
+    /// The verdict of a `wait` or an `expect silence` on what it found.
+    fn require_nothing_unread(step: &str, unread: Vec<String>) -> Result<(), TlsError> {
+        if unread.is_empty() {
+            return Ok(());
+        }
+        const SHOWN: usize = 6;
+        let mut listed = unread
+            .iter()
+            .take(SHOWN)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if unread.len() > SHOWN {
+            listed.push_str(", ...");
+        }
+        Err(TlsError::NotSilent(format!(
+            "{}, but the peer sent something no step has read ({} unread: {})",
+            step,
+            unread.len(),
+            listed
+        )))
+    }
+
     fn alert_in_datagram(&self, dg: &[u8]) -> Option<(u8, u8)> {
         let mut off = 0;
         while off < dg.len() {
@@ -2639,6 +2884,15 @@ impl TlsEndpoint for DtlsClient {
 
     fn do_handshake_step(&mut self, step: &HandshakeStep) -> Result<(), TlsError> {
         use HandshakeStep::{Recv, Send};
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Dtls,
+            crate::tls::record::TlsVersion::Tls12,
+            true,
+            *step,
+        ) {
+            return Err(TlsError::Dtls(format!("unsupported DTLS step: {:?}", step)));
+        }
         match step {
             Send(MessageKind::ClientHello) => self.send_client_hello(),
             Send(MessageKind::Certificate) => self.send_client_certificate(),
@@ -2656,8 +2910,9 @@ impl TlsEndpoint for DtlsClient {
             Recv(MessageKind::ChangeCipherSpec) => self.recv_change_cipher_spec(),
             Recv(MessageKind::Finished) => self.recv_finished(),
             Recv(MessageKind::NewSessionTicket) => self.recv_new_session_ticket(),
+            Recv(MessageKind::HelloRequest) => self.recv_hello_request(),
             other => Err(TlsError::Dtls(format!(
-                "unsupported DTLS step: {:?}",
+                "ir::driver_runs lists {:?}, which the DTLS client has no code for",
                 other
             ))),
         }
@@ -2772,6 +3027,10 @@ impl TlsEndpoint for DtlsClient {
     }
 
     fn dtls_op(&mut self, op: &DtlsOp) -> Result<(), TlsError> {
+        // `lower` refuses the same operations by the same list.
+        if let Some(why) = crate::ir::dtls12_driver_refuses_op(true, op) {
+            return Err(TlsError::Dtls(format!("`{}` {why}", op.keyword())));
+        }
         match op {
             DtlsOp::DiscardFlight => {
                 self.flush()?;
@@ -2799,7 +3058,7 @@ impl TlsEndpoint for DtlsClient {
                     return Err(TlsError::Dtls("hold_flight with nothing pending".into()));
                 }
                 let dg = std::mem::take(&mut self.outgoing);
-                self.last_flight_records = std::mem::take(&mut self.flight_records);
+                self.note_flight_records();
                 self.held = Some(split_records(&dg)?);
                 Ok(())
             }
@@ -2824,6 +3083,17 @@ impl TlsEndpoint for DtlsClient {
                 })?;
                 self.send_datagram(&dg)
             }
+            DtlsOp::PackReplayedFlight(n) => {
+                let earlier = self.flight_history.get(n - 1).ok_or_else(|| {
+                    TlsError::Dtls(format!(
+                        "pack_replayed_flight {}: only {} flights sent",
+                        n,
+                        self.flight_history.len()
+                    ))
+                })?;
+                self.outgoing = pack_replayed_flight(&self.outgoing, earlier)?;
+                Ok(())
+            }
             DtlsOp::MapRecordSequences(map) => {
                 self.flush()?;
                 self.record_sequence_map = *map;
@@ -2837,6 +3107,37 @@ impl TlsEndpoint for DtlsClient {
             DtlsOp::Restart => {
                 self.flush()?;
                 self.restart();
+                Ok(())
+            }
+            DtlsOp::RestartResuming => {
+                self.flush()?;
+                // The session is that of the last handshake completed.
+                let master = self
+                    .reneg_keys
+                    .as_ref()
+                    .or(self.keys.as_ref())
+                    .map(|keys| keys.master.clone())
+                    .ok_or_else(|| {
+                        TlsError::Dtls(
+                            "`restart resume` before a handshake has completed: there is no \
+                             session to offer"
+                                .into(),
+                        )
+                    })?;
+                let session_id = std::mem::take(&mut self.server_session_id);
+                let ticket = self.captured_ticket.take();
+                if session_id.is_empty() && ticket.is_none() {
+                    return Err(TlsError::Dtls(
+                        "`restart resume`: the server gave the session neither an ID nor a ticket"
+                            .into(),
+                    ));
+                }
+                self.restart();
+                self.prior_master_secret = Some(master);
+                self.session_id_offer = session_id;
+                if ticket.is_some() {
+                    self.session_ticket = ticket;
+                }
                 Ok(())
             }
             DtlsOp::HvrFlood { .. } => Err(TlsError::Dtls(
@@ -2882,6 +3183,64 @@ impl TlsEndpoint for DtlsClient {
 
     fn negotiated_cipher_suite(&self) -> u16 {
         self.negotiated_suite
+    }
+
+    /// `wait N ms`: nothing the peer sent may be unread when the time is up.
+    /// An alert is reported as the alert and a close as the close, as `probe`
+    /// does; anything else fails the step and is named. Unlike `probe`, this
+    /// does not let a retransmitted flight, a HelloVerifyRequest or
+    /// application data go by.
+    fn wait(&mut self, millis: u64) -> Result<(), TlsError> {
+        self.flush()?;
+        // What an earlier read left behind was sent before the wait began and
+        // no step read it, which is as much of a response as what comes now.
+        let mut unread = self.take_unread()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(millis.max(1));
+        let mut result = Ok(());
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() && !self.framer.has_pending_datagram() {
+                break;
+            }
+            self.framer
+                .set_read_timeout(Some(remaining.max(std::time::Duration::from_millis(1))))
+                .map_err(|e| TlsError::Dtls(format!("set read timeout: {}", e)))?;
+            match self.recv_datagram_traced() {
+                Ok(Some(dg)) => {
+                    self.count_drained_app_data(&dg);
+                    // The alert is the peer's verdict, whatever came before it
+                    if let Some((level, description)) = self.alert_in_datagram(&dg) {
+                        result = Err(TlsError::Alert { level, description });
+                        break;
+                    }
+                    Self::describe_datagram(&dg, &mut unread);
+                }
+                // The peer closed the connection: a clean close, not silence --
+                // unless it is the shutdown our own close_notify asked for.
+                Ok(None) => {
+                    if !self.sent_close_notify {
+                        result = Err(TlsError::Record(crate::tls::record::RecordError::Io(
+                            std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                "peer closed during a wait",
+                            ),
+                        )));
+                    }
+                    break;
+                }
+                Err(e) if is_timeout_error(&e) => {
+                    result = Err(TlsError::Timeout);
+                    break;
+                }
+                // The read timed out: nothing more came in the time allowed
+                Err(_) => break,
+            }
+        }
+        let _ = self
+            .framer
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        result?;
+        Self::require_nothing_unread("expected silence during the wait", unread)
     }
 
     fn probe(&mut self, millis: u64) -> Result<(), TlsError> {
@@ -2983,19 +3342,10 @@ impl TlsEndpoint for DtlsClient {
         // acknowledged like any other. The shim works through its input in
         // order, so every datagram it sent on account of what came before is
         // in hand by the time the acknowledgement is.
-        self.framer.advance_clock(0).map_err(|e| {
-            if is_timeout_error(&e) {
-                TlsError::Timeout
-            } else {
-                TlsError::Dtls(format!("expect silence: {}", e))
-            }
-        })?;
+        let acknowledged = self.framer.advance_clock(0);
         // What an earlier read left behind counts as well. Looking through it
         // for an alert uses it up.
-        let mut unread = self.pending_handshakes.len() + self.pending_records.len();
-        if let Some(err) = self.scan_pending_for_alert() {
-            return Err(err);
-        }
+        let mut unread = self.take_unread()?;
         while self.framer.has_pending_datagram() {
             let Ok(Some(dg)) = self.recv_datagram_traced() else {
                 break;
@@ -3003,15 +3353,23 @@ impl TlsEndpoint for DtlsClient {
             if let Some((level, description)) = self.alert_in_datagram(&dg) {
                 return Err(TlsError::Alert { level, description });
             }
-            unread += 1;
+            Self::describe_datagram(&dg, &mut unread);
         }
-        if unread != 0 {
-            return Err(TlsError::Dtls(format!(
-                "expected silence, but the peer sent something no step has read ({} unread)",
-                unread
-            )));
-        }
-        Ok(())
+        // A UUT that closed instead of acknowledging has given its answer:
+        // the alert, found above, or else the close itself.
+        acknowledged.map_err(|e| {
+            if is_timeout_error(&e) {
+                TlsError::Timeout
+            } else if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                TlsError::Record(crate::tls::record::RecordError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "peer closed before `expect silence`",
+                )))
+            } else {
+                TlsError::Dtls(format!("expect silence: {}", e))
+            }
+        })?;
+        Self::require_nothing_unread("expected silence", unread)
     }
 
     fn expect_retransmit(&mut self) -> Result<(), TlsError> {
@@ -3169,6 +3527,50 @@ pub(crate) fn interleave_records(pending: &[u8]) -> Result<Vec<Vec<u8>>, TlsErro
     Ok(out)
 }
 
+/// `pack_replayed_flight N`: the pending flight with the handshake messages
+/// of an earlier flight appended to its last record. Both have to be epoch 0
+/// handshake records: there the payload is the messages themselves, and one
+/// record can carry any number of them.
+pub(crate) fn pack_replayed_flight(pending: &[u8], earlier: &[u8]) -> Result<Vec<u8>, TlsError> {
+    let bad = |e| TlsError::Dtls(format!("bad record: {:?}", e));
+    let mut records = split_records(pending)?;
+    let last = records.pop().ok_or_else(|| {
+        TlsError::Dtls("pack_replayed_flight with nothing pending: put it after a `send`".into())
+    })?;
+    let (header, body, _) = parse_record(&last).map_err(bad)?;
+    let plain_handshake = |h: &crate::tls::dtls_record::DtlsRecordHeader| {
+        h.content_type == CONTENT_TYPE_HANDSHAKE && h.epoch == 0
+    };
+    if !plain_handshake(&header) {
+        return Err(TlsError::Dtls(
+            "pack_replayed_flight needs the pending flight to end in an epoch 0 handshake record"
+                .into(),
+        ));
+    }
+    let mut payload = body.to_vec();
+    for record in split_records(earlier)? {
+        let (old_header, old_body, _) = parse_record(&record).map_err(bad)?;
+        if !plain_handshake(&old_header) {
+            return Err(TlsError::Dtls(
+                "pack_replayed_flight replays epoch 0 handshake records only".into(),
+            ));
+        }
+        payload.extend_from_slice(old_body);
+    }
+    let length = u16::try_from(payload.len())
+        .map_err(|_| TlsError::Dtls("pack_replayed_flight: the record would not fit".into()))?;
+    let packed = crate::tls::dtls_record::DtlsRecordHeader::new(
+        header.content_type,
+        header.epoch,
+        header.sequence_number,
+        length,
+    );
+    let mut out = records.concat();
+    out.extend_from_slice(&packed.encode());
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
 /// Split a datagram into its encoded records (each with its 13-byte header).
 pub(crate) fn split_records(dg: &[u8]) -> Result<Vec<Vec<u8>>, TlsError> {
     let mut off = 0;
@@ -3263,6 +3665,33 @@ pub(crate) fn build_handshake(msg_type: u8, message_seq: u16, body: &[u8]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_replayed_flight_appends_to_the_last_pending_record() {
+        use crate::tls::dtls_record::encode_record;
+        let live_a = encode_record(CONTENT_TYPE_HANDSHAKE, 0, 7, b"first");
+        let live_b = encode_record(CONTENT_TYPE_HANDSHAKE, 0, 8, b"second");
+        let stale = [
+            encode_record(CONTENT_TYPE_HANDSHAKE, 0, 0, b"old-1"),
+            encode_record(CONTENT_TYPE_HANDSHAKE, 0, 1, b"old-2"),
+        ]
+        .concat();
+        let pending = [live_a.clone(), live_b].concat();
+        let packed = pack_replayed_flight(&pending, &stale).unwrap();
+        let records = split_records(&packed).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0], live_a);
+        // One record, under the live record's own sequence number, with the
+        // stale messages after the live one.
+        let (header, body, _) = parse_record(&records[1]).unwrap();
+        assert_eq!((header.epoch, header.sequence_number), (0, 8));
+        assert_eq!(body, b"secondold-1old-2");
+
+        assert!(pack_replayed_flight(&[], &stale).is_err());
+        let protected = encode_record(CONTENT_TYPE_HANDSHAKE, 1, 0, b"sealed");
+        assert!(pack_replayed_flight(&pending, &protected).is_err());
+        assert!(pack_replayed_flight(&protected, &stale).is_err());
+    }
 
     fn certificate_client(suite: u16) -> DtlsClient {
         let cfg = DtlsClientConfig {

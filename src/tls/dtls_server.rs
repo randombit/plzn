@@ -2202,13 +2202,30 @@ impl TlsEndpoint for DtlsServer {
     }
     fn do_handshake_step(&mut self, step: &crate::ir::HandshakeStep) -> Result<(), TlsError> {
         use crate::ir::HandshakeStep::{Recv, Send};
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Dtls,
+            crate::tls::record::TlsVersion::Tls12,
+            false,
+            *step,
+        ) {
+            return Err(TlsError::Dtls(format!(
+                "unsupported DTLS server step: {:?}",
+                step
+            )));
+        }
         match step {
             // A ClientHello after a completed handshake is a client-initiated
             // renegotiation (RFC 5246 7.4.1.2): the second handshake runs under
             // the established epoch-1 keys with the RFC 5746 3.7 binding.
             Recv(MessageKind::ClientHello) => {
                 if self.handshake_complete() {
+                    // begin_renegotiation clears the inbound queue, which may
+                    // already hold the ClientHello: `expect_retransmit` queues
+                    // the datagram it read for this step.
+                    let queued = std::mem::take(&mut self.pending_records);
                     self.begin_renegotiation();
+                    self.pending_records = queued;
                 }
                 self.recv_client_hello()
             }
@@ -2240,7 +2257,7 @@ impl TlsEndpoint for DtlsServer {
                 }
             }
             other => Err(TlsError::Dtls(format!(
-                "unsupported DTLS server step: {:?}",
+                "ir::driver_runs lists {:?}, which the DTLS server has no code for",
                 other
             ))),
         }
@@ -2427,6 +2444,10 @@ impl TlsEndpoint for DtlsServer {
         self.expect_retransmit_impl(false)
     }
     fn dtls_op(&mut self, op: &DtlsOp) -> Result<(), TlsError> {
+        // `lower` refuses the same operations by the same list.
+        if let Some(why) = crate::ir::dtls12_driver_refuses_op(false, op) {
+            return Err(TlsError::Dtls(format!("`{}` {why}", op.keyword())));
+        }
         match op {
             DtlsOp::DiscardFlight => {
                 self.flush()?;
@@ -2481,6 +2502,18 @@ impl TlsEndpoint for DtlsServer {
                 })?;
                 self.send_flight(&dg)
             }
+            DtlsOp::PackReplayedFlight(n) => {
+                let earlier = self.flight_history.get(n - 1).ok_or_else(|| {
+                    TlsError::Dtls(format!(
+                        "pack_replayed_flight {}: only {} flights sent",
+                        n,
+                        self.flight_history.len()
+                    ))
+                })?;
+                self.outgoing =
+                    crate::tls::dtls_driver::pack_replayed_flight(&self.outgoing, earlier)?;
+                Ok(())
+            }
             DtlsOp::MapRecordSequences(map) => {
                 self.flush()?;
                 self.record_sequence_map = *map;
@@ -2507,10 +2540,12 @@ impl TlsEndpoint for DtlsServer {
                 }
                 Ok(())
             }
-            DtlsOp::BeginRenegotiation | DtlsOp::Restart => Err(TlsError::Dtls(format!(
-                "`{}` is a DTLS client (`uut server`) step; a server opens a renegotiation with `send HelloRequest`",
-                op.keyword()
-            ))),
+            DtlsOp::BeginRenegotiation | DtlsOp::Restart | DtlsOp::RestartResuming => {
+                Err(TlsError::Dtls(format!(
+                    "`{}` is a DTLS client (`uut server`) step; a server opens a renegotiation with `send HelloRequest`",
+                    op.keyword()
+                )))
+            }
             DtlsOp::SuppressAck
             | DtlsOp::SetMtu(_)
             | DtlsOp::SendAck { .. }

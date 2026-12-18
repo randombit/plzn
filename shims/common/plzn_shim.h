@@ -248,10 +248,32 @@ struct ShimConfig {
       std::optional<uint16_t> max_version;
       std::vector<uint16_t> connection_versions;
       std::vector<ConnectionEarlyData> connection_early_data;
+      // One whole configuration per connection, sent when a session of the
+      // test has a `uut` block of its own. A shim that lists the
+      // `connection_configs` feature in its --plzn-shim-info builds every
+      // connection from for_connection(), keeping what the process holds
+      // across them (sessions, tickets). plzn sends this to no other shim.
+      std::vector<ShimConfig> connection_configs;
 
-      /** Pin a shim client to the version plzn selected for this connection. */
+      /**
+       * The configuration of one connection: its own entry of
+       * connection_configs if there is one, and for a shim client the version
+       * plzn selected for this connection.
+       */
       ShimConfig for_connection(uint32_t index) const {
          ShimConfig selected = *this;
+         if(index < connection_configs.size()) {
+            selected = connection_configs[index];
+            // The endpoint, the self-check and the per-connection lists are
+            // those of the whole run.
+            selected.runner = runner;
+            selected.shim_id = shim_id;
+            selected.resume_count = resume_count;
+            selected.expect = expect;
+            selected.connection_versions = connection_versions;
+            selected.connection_early_data = connection_early_data;
+         }
+         selected.connection_configs.clear();
          if(!selected.is_server() && index < connection_versions.size()) {
             selected.min_version = connection_versions[index];
             selected.max_version = connection_versions[index];
@@ -363,6 +385,20 @@ struct ShimConfig {
       std::optional<uint32_t> record_size_limit;           // RFC 8449 receive limit to advertise
       std::optional<uint32_t> max_handshake_message_size;  // largest peer handshake body; 0 = no limit
       std::optional<uint32_t> records_per_traffic_key;  // automatic TLS 1.3 KeyUpdate after N records            // tickets per handshake; 0 = no resumption at all
+      // The `uut` object: knobs the runner sends only to a shim that lists
+      // the feature `uut.NAME` in its --plzn-shim-info.
+      std::optional<uint32_t> max_useless_records;      // consecutive records of no use before the peer is cut off
+      bool max_useless_records_none = false;            // `none`: no such limit
+      std::optional<uint32_t> session_ticket_lifetime;  // seconds; 0 = no limit
+      std::optional<bool> status_request;               // take part in OCSP stapling's status_request
+      bool psk_identity_hint_none = false;              // a PSK server gives no identity hint
+      bool dtls_max_retransmissions_none = false;       // no bound on timer retransmissions
+      bool verify_prefs_none = false;                   // no signature scheme is acceptable
+      // After the peer's close_notify: keep the write side open, write this
+      // many one-byte application records, then close.
+      std::optional<uint32_t> write_after_peer_close;
+      std::optional<bool> use_ecc_point_compression;    // prefer compressed EC points (TLS 1.2)
+      std::optional<uint32_t> minimum_record_size;      // pad TLS 1.3 records up to this many bytes
       std::optional<std::string> extended_master_secret;  // "require" | "allow" | "off"
       std::optional<bool> encrypt_then_mac;
       std::optional<bool> middlebox_compat;

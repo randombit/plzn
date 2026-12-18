@@ -10,6 +10,10 @@ plzn tls "dtls12/client-duplicate-hvr" {
     send HelloVerifyRequest
     send HelloVerifyRequest
     recv ClientHello
+    # One ClientHello for the two requests: the second arrives below the
+    # sequence the client now expects and is discarded (4.2.2), so nothing
+    # more comes before the server's flight.
+    wait 200ms
     send ServerHello
     send Certificate
     send ServerKeyExchange

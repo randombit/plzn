@@ -16,3 +16,27 @@ plzn tls "dtls12/spoofed-epoch0-before-final-flight-retransmit" {
   }
   expect ok
 }
+
+# The same retransmission in pieces, with a forged Finished in between: an
+# epoch 0 record carrying a Finished at the message sequence of the real one,
+# after the ChangeCipherSpec and before the real Finished. It is not
+# authenticated and comes in an epoch the ChangeCipherSpec has ended; the
+# server still pairs the ChangeCipherSpec with the real Finished and answers
+# with its own final flight.
+plzn tls "dtls12/forged-epoch0-finished-inside-final-flight-retransmit" {
+  syntax 1.0
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+  }
+  flow handshake after send Finished {
+    discard_flight
+    retransmit_flight split [0, 1]
+    send raw "16 fefd 0000 00000000ff00 0018 14 00000c 0003 000000 00000c 000000000000000000000000"
+    retransmit_flight split [2]
+    recv ChangeCipherSpec
+    recv Finished
+  }
+  expect ok
+}

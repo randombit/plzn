@@ -400,6 +400,12 @@ pub struct RecordLayer {
     // Application-data records read so far (after decryption; the inner type
     // on TLS 1.3), for `assert app_data_records == N`.
     app_data_records_read: u32,
+    /// The length field of each TLS application-data record read since the
+    /// last `take_app_data_record_lengths`.
+    app_data_record_lengths: Vec<usize>,
+    /// The version field of each TLS handshake record read since the last
+    /// `take_handshake_record_versions`.
+    handshake_record_versions: Vec<u16>,
     tls13_ccs_allowed: bool,
     tls13_ccs_seen: u8,
     /// Datagram wire state when the TLS 1.3 handshake machine is running over
@@ -468,6 +474,8 @@ impl RecordLayer {
             held_defers_keys: false,
             explicit_nonces: Vec::new(),
             app_data_records_read: 0,
+            app_data_record_lengths: Vec::new(),
+            handshake_record_versions: Vec::new(),
             tls13_ccs_allowed: false,
             tls13_ccs_seen: 0,
             dtls13: None,
@@ -825,6 +833,20 @@ impl RecordLayer {
     /// Application-data records read so far (`assert app_data_records == N`).
     pub fn app_data_records_read(&self) -> u32 {
         self.app_data_records_read
+    }
+
+    /// The length fields of the TLS application-data records read since the
+    /// last call, in order (`recv AppData { record_length: N }`): what the
+    /// record header says, so the protected length where records are
+    /// protected.
+    pub fn take_app_data_record_lengths(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.app_data_record_lengths)
+    }
+
+    /// The header versions of the TLS handshake records read since the last
+    /// call, in order (`recv ClientHello { record_version: ... }`).
+    pub fn take_handshake_record_versions(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.handshake_record_versions)
     }
 
     pub fn version(&self) -> TlsVersion {
@@ -1510,6 +1532,9 @@ impl RecordLayer {
             self.fill_wire_buffer(RecordHeader::ENCODED_LEN + header.length as usize)?;
             let body = self.wire_read_buffer.split_off(RecordHeader::ENCODED_LEN);
             self.wire_read_buffer.clear();
+            if header.content_type == CONTENT_TYPE_HANDSHAKE {
+                self.handshake_record_versions.push(header.version);
+            }
 
             // TLS 1.3 middlebox-compat CCS: drop and read the next
             // record instead. Sequence counters are untouched.
@@ -1604,6 +1629,7 @@ impl RecordLayer {
             }
             if real_ct == CONTENT_TYPE_APP_DATA {
                 self.app_data_records_read = self.app_data_records_read.saturating_add(1);
+                self.app_data_record_lengths.push(header.length as usize);
             }
             return Ok((real_ct, plaintext));
         }
@@ -2115,6 +2141,20 @@ impl RecordLayer {
     /// T6: abortive close (TCP RST): `close reset`.
     pub fn close_reset(&mut self) -> io::Result<()> {
         self.transport.close_reset()
+    }
+
+    /// `probe` for a `wait` on a DTLS 1.3 connection: an ACK the peer sends is
+    /// handed up like any other record it was not asked for, and so fails the
+    /// probe. Elsewhere ACKs are record-layer business and are consumed.
+    pub fn probe_surfacing_acks(&mut self, millis: u64) -> Result<(), RecordError> {
+        if let Some(state) = self.dtls13.as_mut() {
+            state.surface_ack = true;
+        }
+        let result = self.probe(millis);
+        if let Some(state) = self.dtls13.as_mut() {
+            state.surface_ack = false;
+        }
+        result
     }
 
     /// Probe: temporarily set the read timeout to `millis`

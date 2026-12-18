@@ -1,0 +1,32 @@
+# One record may carry several handshake messages. This one carries the
+# ClientHello with the cookie and, after it, a copy of the first ClientHello,
+# as a client's send buffer or a path might put them together.
+#
+# RFC 6347 4.2.2: a message whose message_seq is below the one expected is a
+# retransmission and is discarded. The copy is that: by the time the server
+# reads it, it has taken the ClientHello with the cookie and expects sequence
+# 2. A server that looks at the record as a whole, or takes the second
+# message for trailing data of the first, aborts a sound handshake.
+plzn tls "dtls12/server-ignores-stale-client-hello-packed-after-the-live-one" {
+  syntax 1.3
+  rfc 6347 section 4.2.2
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: true
+  }
+  flow handshake after recv HelloVerifyRequest {
+    send ClientHello
+    pack_replayed_flight 1
+    recv ServerHello
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

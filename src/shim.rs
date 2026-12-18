@@ -372,6 +372,14 @@ pub struct ShimConfig {
     pub connection_versions: Vec<u16>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub connection_early_data: Vec<ConnectionEarlyData>,
+    /// What each connection of a multi-session run is configured with, when a
+    /// session has a `uut` block of its own: one whole configuration per
+    /// connection, in order. The shim keeps its process, and with it the
+    /// sessions and tickets it holds, and builds each connection from the
+    /// matching entry. Only a shim whose identity lists the
+    /// `connection_configs` feature is sent this.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub connection_configs: Vec<ShimConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cipher_suites: Vec<u16>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -460,6 +468,10 @@ pub struct ShimConfig {
     /// Initiate one post-handshake KeyUpdate before entering the application loop.
     #[serde(skip_serializing_if = "is_false")]
     pub key_update: bool,
+    /// Feature-gated `uut` knobs by name: a number, a boolean, or the string
+    /// `none`. Sent only to a shim that lists `uut.NAME` for each.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub uut: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extended_master_secret: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -574,7 +586,20 @@ impl ShimConfig {
     }
 
     pub fn for_connection(&self, index: usize) -> Self {
-        let mut selected = self.clone();
+        let mut selected = match self.connection_configs.get(index) {
+            Some(own) => {
+                // The run's endpoint, self-check and per-connection lists
+                // stay those of the whole run.
+                let mut own = own.clone();
+                own.runner = self.runner.clone();
+                own.shim_id = self.shim_id;
+                own.resume_count = self.resume_count;
+                own.expect = self.expect.clone();
+                own
+            }
+            None => self.clone(),
+        };
+        selected.connection_configs = Vec::new();
         if self.role == "client" {
             if let Some(version) = self.connection_versions.get(index) {
                 selected.min_version = Some(*version);
@@ -889,6 +914,19 @@ impl ShimConfig {
             cfg.server_certificate_types = u.server_certificate_types.clone();
             cfg.client_certificate_types = u.client_certificate_types.clone();
             cfg.min_key_update_interval_ms = u.min_key_update_interval_ms;
+            cfg.uut = u
+                .knobs
+                .iter()
+                .map(|(name, value)| {
+                    use crate::schema::KnobValue;
+                    let value = match value {
+                        KnobValue::Bool(b) => serde_json::Value::Bool(*b),
+                        KnobValue::Count(n) => serde_json::Value::from(*n),
+                        KnobValue::None => serde_json::Value::from("none"),
+                    };
+                    (name.clone(), value)
+                })
+                .collect();
             cfg.renegotiate_after_handshake = u.renegotiate_after_handshake;
             cfg.hello_request_after_app_data = u.hello_request_after_app_data;
             cfg.require_client_cert_on_renegotiation = u.require_client_cert_on_renegotiation;
@@ -1315,6 +1353,7 @@ impl Default for ShimConfig {
             max_version: None,
             connection_versions: Vec::new(),
             connection_early_data: Vec::new(),
+            connection_configs: Vec::new(),
             cipher_suites: Vec::new(),
             curves: Vec::new(),
             signing_prefs: Vec::new(),
@@ -1351,6 +1390,7 @@ impl Default for ShimConfig {
             max_handshake_message_size: None,
             records_per_traffic_key: None,
             key_update: false,
+            uut: std::collections::BTreeMap::new(),
             post_handshake_auth: None,
             extended_master_secret: None,
             encrypt_then_mac: None,
@@ -1378,10 +1418,16 @@ pub fn key_material_for_program(
                 label,
                 context,
                 length,
+                unavailable,
                 ..
             } => Some(KeyMaterialConfig {
                 connection,
-                kind: "exporter".into(),
+                kind: if *unavailable {
+                    "exporter_unavailable"
+                } else {
+                    "exporter"
+                }
+                .into(),
                 label: String::from_utf8_lossy(label).into_owned(),
                 context: context
                     .as_ref()
@@ -1552,6 +1598,10 @@ pub struct ShimIdentity {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expectations: Option<String>,
+    /// Optional parts of the shim protocol this shim implements.
+    /// `connection_configs`: it applies `ShimConfig::connection_configs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 /// An identified, externally supplied shim executable.
@@ -1675,12 +1725,18 @@ impl ShimSpec {
                 protocol_version: Self::PROTOCOL_VERSION,
                 name: kind.label().into(),
                 expectations: None,
+                features: Vec::new(),
             },
         })
     }
 
     pub fn name(&self) -> &str {
         &self.identity.name
+    }
+
+    /// Whether the shim's identity lists an optional protocol feature.
+    pub fn has_feature(&self, feature: &str) -> bool {
+        self.identity.features.iter().any(|f| f == feature)
     }
 
     pub fn binary(&self) -> &std::path::Path {
@@ -2075,6 +2131,9 @@ impl ShimFactory {
         let port = listener.local_addr()?.port();
         config.runner.host = "127.0.0.1".into();
         config.runner.port = port;
+        for own in &mut config.connection_configs {
+            own.runner = config.runner.clone();
+        }
         Ok(ShimFactory {
             name: spec.name().to_string(),
             binary: spec.binary,
@@ -3268,6 +3327,61 @@ plzn tls "req/uut-compression" {
 #[cfg(test)]
 mod external_shim_tests {
     use super::*;
+
+    /// A session's own `uut` block reaches the shim as a configuration per
+    /// connection; the run's endpoint and self-check stay the top-level ones.
+    #[test]
+    fn a_connection_takes_its_own_configuration() {
+        let mut base = ShimConfig {
+            role: "server".into(),
+            shim_id: 9,
+            resume_count: 1,
+            cipher_suites: vec![0xc02b],
+            ..Default::default()
+        };
+        base.runner.port = 4433;
+        base.expect.cipher = Some(0xc02b);
+        let mut second = base.clone();
+        second.cipher_suites = vec![0xc02c];
+        second.verify.require_client_cert = true;
+        second.expect.cipher = Some(0xc02c);
+        second.runner.port = 1;
+        base.connection_configs = vec![base.clone(), second];
+
+        let first = base.for_connection(0);
+        assert_eq!(first.cipher_suites, vec![0xc02b]);
+        assert!(!first.verify.require_client_cert);
+        let later = base.for_connection(1);
+        assert_eq!(later.cipher_suites, vec![0xc02c]);
+        assert!(later.verify.require_client_cert);
+        assert_eq!(later.runner.port, 4433);
+        assert_eq!((later.shim_id, later.resume_count), (9, 1));
+        assert_eq!(later.expect.cipher, Some(0xc02b));
+        assert!(later.connection_configs.is_empty());
+
+        let json = serde_json::to_value(&base).unwrap();
+        assert_eq!(json["connection_configs"].as_array().unwrap().len(), 2);
+        assert!(
+            json["connection_configs"][0]
+                .get("connection_configs")
+                .is_none()
+        );
+        let plain = serde_json::to_value(ShimConfig::default()).unwrap();
+        assert!(plain.get("connection_configs").is_none());
+    }
+
+    #[test]
+    fn a_shim_identity_may_list_features() {
+        let with: ShimIdentity = serde_json::from_str(
+            r#"{"protocol":"plzn-shim","protocol_version":1,"name":"x","features":["connection_configs"]}"#,
+        )
+        .unwrap();
+        assert_eq!(with.features, vec!["connection_configs".to_string()]);
+        let without: ShimIdentity =
+            serde_json::from_str(r#"{"protocol":"plzn-shim","protocol_version":1,"name":"x"}"#)
+                .unwrap();
+        assert!(without.features.is_empty());
+    }
 
     #[test]
     fn expectation_sidecar_accepts_shorthand_and_alert_sets() {

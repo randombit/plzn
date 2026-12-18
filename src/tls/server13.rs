@@ -180,6 +180,8 @@ pub struct Tls13Server {
     /// A received KeyUpdate asked for reciprocation: send ours before the next
     /// application-data record (RFC 8446 4.6.3).
     key_update_response_pending: bool,
+    /// KeyUpdates received from the client (`assert key_updates`).
+    key_updates_seen: u32,
     client_offered_early_data: bool,
     early_data_accepted: bool,
     early_read_keys_installed: bool,
@@ -333,6 +335,7 @@ impl Tls13Server {
             tickets_issued: 0,
             post_handshake_cert_requests_sent: 0,
             key_update_response_pending: false,
+            key_updates_seen: 0,
             client_offered_early_data: false,
             early_data_accepted: false,
             early_read_keys_installed: false,
@@ -378,6 +381,17 @@ impl Tls13Server {
         use HandshakeStep as HS;
         use MessageKind as MK;
         self.ensure_init();
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Tls,
+            crate::tls::record::TlsVersion::Tls13,
+            false,
+            *step,
+        ) {
+            return Err(TlsError::Internal(
+                "unsupported handshake step for TLS 1.3 server",
+            ));
+        }
         match step {
             HS::Recv(MK::ClientHello) => self.recv_client_hello(),
             HS::Send(MK::HelloVerifyRequest) => self.send_legacy_hello_verify_request(),
@@ -620,6 +634,7 @@ impl Tls13Server {
         let keys = self.schedule.direction_keys(&next, self.aead)?;
         self.records.install_read_keys(keys)?;
         self.schedule.client_ap_traffic_secret = Some(next);
+        self.key_updates_seen += 1;
         Ok(())
     }
 
@@ -815,6 +830,7 @@ impl Tls13Server {
         // about to select from this very message. We buffer the raw
         // bytes, select, (re)initialise the transcript for the chosen
         // hash, then feed them in.
+        self.records.take_handshake_record_versions();
         let header = self.records.read_handshake_bytes(4)?;
         let mut cursor = ByteCursor::new(&header);
         let (msg_type, body_len) = parse_handshake_header(&mut cursor)?;
@@ -830,7 +846,8 @@ impl Tls13Server {
         } else {
             body.clone()
         };
-        let ch = decode_client_hello_body(&normalized_body)?;
+        let mut ch = decode_client_hello_body(&normalized_body)?;
+        ch.record_versions = self.records.take_handshake_record_versions();
 
         // Enforce any `recv ClientHello { field: ... }` matchers
         // against what the UUT client actually sent.
@@ -1307,6 +1324,7 @@ impl Tls13Server {
         let requested = self
             .hrr_requested_group
             .expect("dispatched on hrr_requested_group");
+        self.records.take_handshake_record_versions();
         let header = self.records.read_handshake_bytes(4)?;
         let mut cursor = ByteCursor::new(&header);
         let (msg_type, body_len) = parse_handshake_header(&mut cursor)?;
@@ -1322,7 +1340,8 @@ impl Tls13Server {
         } else {
             body.clone()
         };
-        let ch = decode_client_hello_body(&normalized_body)?;
+        let mut ch = decode_client_hello_body(&normalized_body)?;
+        ch.record_versions = self.records.take_handshake_record_versions();
 
         // A flow may give CH2 its own matchers after sending HRR. This is
         // required for the fields RFC 8446 permits or requires to change,
@@ -2290,6 +2309,12 @@ impl TlsEndpoint for Tls13Server {
     }
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
+    }
+    fn take_app_data_record_lengths(&mut self) -> Option<Vec<usize>> {
+        Some(self.records.take_app_data_record_lengths())
+    }
+    fn key_updates_received(&self) -> Option<u32> {
+        Some(self.key_updates_seen)
     }
     fn configure_message(&mut self, config: &crate::ir::MessageConfig) -> Result<(), TlsError> {
         config.apply(

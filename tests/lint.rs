@@ -400,13 +400,13 @@ fn syntax_declaration_is_required_first_and_once() {
     for head in ["", "  rfc 8446 section 4.1.2\n  syntax 1.0"] {
         let rendered = lint_err(&with_head(head));
         assert!(
-            rendered.contains("expected `syntax 1.2` as the first statement of the test"),
+            rendered.contains("expected `syntax 1.3` as the first statement of the test"),
             "{head:?}: {rendered}"
         );
     }
     let empty = lint_err("plzn tls \"syntax/empty\" {}\n");
     assert!(
-        empty.contains("expected `syntax 1.2`") && empty.contains("found `}`"),
+        empty.contains("expected `syntax 1.3`") && empty.contains("found `}`"),
         "{empty}"
     );
     let duplicate = lint_err(&with_head("  syntax 1.0\n  syntax 1.0"));
@@ -423,16 +423,16 @@ fn unsupported_syntax_versions_are_rejected_before_the_body_is_read() {
     // body still has to tokenize: the whole file is lexed before any parsing.)
     for (version, expected) in [
         (
-            "1.3",
-            "test requires syntax 1.3, which is newer than the syntax 1.2 this plzn implements",
+            "1.4",
+            "test requires syntax 1.4, which is newer than the syntax 1.3 this plzn implements",
         ),
         (
             "2.0",
-            "syntax 2.0 is not supported; this plzn implements syntax 1.2",
+            "syntax 2.0 is not supported; this plzn implements syntax 1.3",
         ),
         (
             "0.1",
-            "syntax 0.1 is not supported; this plzn implements syntax 1.2",
+            "syntax 0.1 is not supported; this plzn implements syntax 1.3",
         ),
     ] {
         let source = format!(
@@ -1863,8 +1863,9 @@ plzn tls "dtls/frag-server" {
     send ServerKeyExchange @ overlap_mismatch 8
     send Certificate @ type_mismatch 8
     send ServerHelloDone @ offset_overflow
-    send ClientKeyExchange @ fragment_length_mismatch 8
+    send ServerKeyExchange @ fragment_length_mismatch 8
     future_seq_first
+    pack_replayed_flight 1
     interleave_flight
     interleave_flight split
     header_only_flood 8
@@ -2847,7 +2848,7 @@ plzn tls "dtls/sequence-matcher-client" {
 "#,
     );
     assert!(
-        server.contains("`message_seq` is not a known field of `ClientHello`"),
+        server.contains("`ClientHello.message_seq` is an override for `send ClientHello`"),
         "{server}"
     );
 
@@ -2869,6 +2870,45 @@ plzn tls "tls/sequence-matcher" {
     );
     assert!(
         tls.contains("the `record_seq` matcher needs a DTLS 1.2 test with `uut server`"),
+        "{tls}"
+    );
+}
+
+#[test]
+fn hello_verify_request_adopt_takes_a_boolean_in_a_dtls12_server_test() {
+    let case = |uut: &str, flow: &str| {
+        format!(
+            "plzn tls \"dtls/adopt\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut {uut} {{\n    versions: [dtls12]\n  }}\n  flow {{\n{flow}  }}\n  expect ok\n}}\n"
+        )
+    };
+    let client_flow = "    send ClientHello\n    recv HelloVerifyRequest { adopt: ADOPT }\n";
+    for value in ["true", "false"] {
+        let source = case("server", &client_flow.replace("ADOPT", value));
+        lint_ok(&source);
+    }
+    let bad = lint_err(&case("server", &client_flow.replace("ADOPT", "maybe")));
+    assert!(bad.contains("`adopt` takes `true` or `false`"), "{bad}");
+
+    let tls = lint_err(
+        r#"
+plzn tls "tls/adopt" {
+  syntax 1.3
+  chain: [rsa_2048]
+  uut server {
+    versions: [tls12],
+  }
+  peer { capabilities: [ecdhe_rsa] }
+  flow handshake {
+    recv HelloVerifyRequest { adopt: false }
+  }
+  expect ok
+}
+"#,
+    );
+    assert!(
+        tls.contains("`adopt` needs a DTLS 1.2 test with `uut server`")
+            || tls.contains("HelloVerifyRequest"),
         "{tls}"
     );
 }
@@ -4193,7 +4233,6 @@ plzn tls "early-data/steps" {
   flow {
     send ClientHello
     send EarlyData { size: 17 }
-    recv EarlyData { size: 23 }
     send EndOfEarlyData
     close
   }
@@ -4209,8 +4248,25 @@ plzn tls "early-data/steps" {
             .iter()
             .any(|step| matches!(step, plzn::ir::Step::SendEarlyData { size: 17, .. }))
     );
+    // Early data travels from the client, so plzn reads it as the server.
+    let server_src = r#"
+plzn tls "early-data/steps-read" {
+  syntax 1.0
+  chain: [default]
+  uut client { versions: [tls13] }
+  flow {
+    recv ClientHello
+    recv EarlyData { size: 23 }
+    close
+  }
+  expect close
+}
+"#;
+    let tokens = plzn::lex::lex(server_src).expect("lex");
+    let file = plzn::parse::parse(&tokens).expect("parse");
+    let server_program = plzn::lower::lower(&file.tests[0]).expect("lower").remove(0);
     assert!(
-        program
+        server_program
             .steps
             .iter()
             .any(|step| matches!(step, plzn::ir::Step::RecvEarlyData { size: Some(23), .. }))
@@ -5335,5 +5391,604 @@ plzn tls "stream/application-data" {
     assert!(
         app_data.contains("defined only for TLS handshake messages"),
         "{app_data}"
+    );
+}
+
+/// `recv ClientHello { record_version: ... }` reads TLS record headers.
+#[test]
+fn client_hello_record_version_matcher_is_tls_only() {
+    let case = |version: &str| {
+        format!(
+            "plzn tls \"matcher/record-version\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut client {{\n    versions: [{version}]\n  }}\n  flow handshake {{\n    \
+             recv ClientHello {{ record_version: 0x0301 }}\n    send AppData\n    recv AppData\n  }}\n  \
+             expect ok\n}}\n"
+        )
+    };
+    lint_ok(&case("tls13"));
+    lint_ok(&case("tls12"));
+    let dtls = lint_err(&case("dtls12"));
+    assert!(
+        dtls.contains("`record_version` matcher needs a TLS test"),
+        "{dtls}"
+    );
+}
+
+/// `send ClientHello { message_seq: N }` numbers one ClientHello of plzn's
+/// DTLS 1.2 client.
+#[test]
+fn client_hello_message_seq_override_is_dtls12_and_explicit() {
+    let explicit = |version: &str| {
+        format!(
+            "plzn tls \"override/message-seq\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [{version}]\n  }}\n  flow {{\n    \
+             send ClientHello {{ message_seq: 2 }}\n    recv ServerHello\n  }}\n  \
+             expect close\n}}\n"
+        )
+    };
+    lint_ok(&explicit("dtls12"));
+    for version in ["tls12", "tls13", "dtls13"] {
+        let err = lint_err(&explicit(version));
+        assert!(
+            err.contains("`ClientHello.message_seq` requires DTLS 1.2"),
+            "{version}: {err}"
+        );
+    }
+    let preset = lint_err(
+        "plzn tls \"override/message-seq\" {\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+         uut server {\n    versions: [dtls12]\n  }\n  flow handshake {\n    \
+         send ClientHello { message_seq: 2 }\n    send AppData\n    recv AppData\n  }\n  \
+         expect ok\n}\n",
+    );
+    assert!(
+        preset.contains("`ClientHello.message_seq` numbers one ClientHello"),
+        "{preset}"
+    );
+}
+
+/// `recv AppData { record_length: N }` reads TLS record headers, and the
+/// `minimum_record_size` knob is carried like the other feature-gated ones.
+#[test]
+fn app_data_record_length_matcher_is_tls_only() {
+    let case = |version: &str, matcher: &str| {
+        format!(
+            "plzn tls \"matcher/record-length\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [{version}]\n    minimum_record_size: 2048\n  }}\n  \
+             flow handshake {{\n    send AppData {{ size: 32, reply: 32 }}\n    \
+             recv AppData {{ size: 32, {matcher} }}\n  }}\n  expect ok\n}}\n"
+        )
+    };
+    let source = case("tls13", "record_length: 2064");
+    lint_ok(&source);
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert!(programs[0].steps.iter().any(|step| matches!(
+        step,
+        plzn::ir::Step::RecvAppData {
+            size: Some(32),
+            record_length: Some(2064),
+            ..
+        }
+    )));
+    assert_eq!(
+        programs[0].uut.as_ref().unwrap().knobs,
+        vec![(
+            "minimum_record_size".to_string(),
+            plzn::schema::KnobValue::Count(2048)
+        )]
+    );
+    lint_ok(&case("tls12", "record_length: 56"));
+    let dtls = lint_err(&case("dtls12", "record_length: 56"));
+    assert!(
+        dtls.contains("the `record_length` matcher needs a TLS test"),
+        "{dtls}"
+    );
+    let range = lint_err(&case("tls13", "record_length: 70000"));
+    assert!(
+        range.contains("`record_length` takes a length of 0 to 65535"),
+        "{range}"
+    );
+    let unknown = lint_err(&case("tls13", "padding: 4"));
+    assert!(unknown.contains("padding"), "{unknown}");
+}
+
+/// A flow that lints is one its driver has code for: a step the driver for
+/// that protocol, version and role cannot run is refused when lowering, not
+/// reported as unsupported in the middle of a run.
+#[test]
+fn steps_a_driver_cannot_run_are_refused() {
+    let case = |role: &str, version: &str, steps: &str| {
+        format!(
+            "plzn tls \"capability/step\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut {role} {{\n    versions: [{version}]\n  }}\n  flow {{\n{steps}  }}\n  \
+             expect close\n}}\n"
+        )
+    };
+    let refused = [
+        // Handshake messages that travel the other way, or belong to another
+        // version, or that the driver only sends.
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    recv EncryptedExtensions\n",
+            "`recv EncryptedExtensions` is not a step plzn's DTLS 1.2 client runs",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    recv HelloRequest\n",
+            "`recv HelloRequest` is not a step plzn's DTLS 1.2 server runs",
+        ),
+        (
+            "server",
+            "tls12",
+            "    send ClientHello\n    recv HelloVerifyRequest\n",
+            "`recv HelloVerifyRequest` is not a step plzn's TLS 1.2 client runs",
+        ),
+        (
+            "client",
+            "tls12",
+            "    recv ClientHello\n    send EncryptedExtensions\n",
+            "`send EncryptedExtensions` is not a step plzn's TLS 1.2 server runs",
+        ),
+        (
+            "server",
+            "tls13",
+            "    send ClientHello\n    send ServerHello\n",
+            "`send ServerHello` is not a step plzn's TLS 1.3 client runs",
+        ),
+        (
+            "client",
+            "tls13",
+            "    recv ClientHello\n    recv NewSessionTicket\n",
+            "`recv NewSessionTicket` is not a step plzn's TLS 1.3 server runs",
+        ),
+        (
+            "client",
+            "dtls13",
+            "    recv ClientHello\n    recv ChangeCipherSpec\n",
+            "`recv ChangeCipherSpec` is not a step plzn's DTLS 1.3 server runs",
+        ),
+        // Flight operations of the other role or the other DTLS version.
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    hvr_flood 4 max_answers 2\n",
+            "is a step of plzn's DTLS server; it needs `uut client`",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    restart\n",
+            "`restart` is a step of plzn's DTLS client; it needs `uut server`",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    begin_renegotiation\n",
+            "`send HelloRequest` opens a renegotiation",
+        ),
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    set_mtu 500\n",
+            "`set_mtu 500` needs DTLS 1.3",
+        ),
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    suppress_ack\n",
+            "`suppress_ack` needs DTLS 1.3",
+        ),
+        // Steps that are not handshake messages.
+        (
+            "server",
+            "tls12",
+            "    send ClientHello\n    send KeyUpdate\n",
+            "KeyUpdate is a TLS 1.3 message",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    recv KeyUpdate\n",
+            "KeyUpdate is a TLS 1.3 message",
+        ),
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    recv alert warning/no_renegotiation\n",
+            "`recv alert` is not a step plzn's DTLS 1.2 client runs",
+        ),
+        (
+            "client",
+            "tls13",
+            "    recv ClientHello\n    send EarlyData\n",
+            "`send EarlyData` is a step of plzn's client",
+        ),
+        (
+            "server",
+            "tls13",
+            "    send ClientHello\n    recv EarlyData\n",
+            "`recv EarlyData` is a step of plzn's server",
+        ),
+    ];
+    for (role, version, steps, want) in refused {
+        let err = lint_err(&case(role, version, steps));
+        assert!(err.contains(want), "{role} {version} {steps:?}: {err}");
+    }
+    // The same steps where a driver does run them.
+    let accepted = [
+        (
+            "server",
+            "dtls12",
+            "    send ClientHello\n    recv HelloVerifyRequest\n",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    send HelloRequest\n",
+        ),
+        (
+            "client",
+            "dtls12",
+            "    recv ClientHello\n    hvr_flood 4 max_answers 2\n",
+        ),
+        ("server", "dtls12", "    send ClientHello\n    restart\n"),
+        (
+            "server",
+            "tls13",
+            "    send ClientHello\n    recv EncryptedExtensions\n",
+        ),
+        (
+            "client",
+            "tls13",
+            "    recv ClientHello\n    send EncryptedExtensions\n",
+        ),
+        (
+            "server",
+            "tls13",
+            "    send ClientHello\n    send KeyUpdate\n",
+        ),
+        (
+            "server",
+            "tls12",
+            "    send ClientHello\n    recv HelloRequest\n",
+        ),
+        (
+            "server",
+            "tls12",
+            "    send ClientHello\n    recv alert warning/no_renegotiation\n",
+        ),
+    ];
+    for (role, version, steps) in accepted {
+        lint_ok(&case(role, version, steps));
+    }
+}
+
+/// `restart resume` is one step of two words.
+#[test]
+fn restart_may_resume() {
+    let case = |step: &str| {
+        format!(
+            "plzn tls \"dtls/restart-resume\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [dtls12]\n    dtls_epoch0_restart: true\n  }}\n  \
+             flow handshake after recv Finished {{\n    {step}\n    send ClientHello\n    \
+             recv HelloVerifyRequest\n    send ClientHello\n    recv ServerHello\n    \
+             recv ChangeCipherSpec\n    recv Finished\n    send ChangeCipherSpec\n    \
+             send Finished\n    send AppData\n    recv AppData\n  }}\n  expect ok\n  \
+             assert resumed == true\n}}\n"
+        )
+    };
+    let source = case("restart resume");
+    lint_ok(&source);
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert!(programs[0].steps.iter().any(|step| matches!(
+        step,
+        plzn::ir::Step::Dtls {
+            op: plzn::ir::DtlsOp::RestartResuming,
+            ..
+        }
+    )));
+    let err = lint_err(&case("restart again"));
+    assert!(err.contains("parse error"), "{err}");
+}
+
+/// `recv HelloRequest` in DTLS 1.2 takes the two matchers on how a message
+/// arrived, and nothing else.
+#[test]
+fn dtls12_hello_request_takes_sequence_matchers() {
+    let case = |matcher: &str| {
+        format!(
+            "plzn tls \"dtls/hello-request\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [dtls12]\n    hello_request_after_app_data: true\n  }}\n  \
+             flow handshake {{\n    send AppData\n    recv AppData\n    \
+             recv HelloRequest{matcher}\n  }}\n  expect ok\n}}\n"
+        )
+    };
+    lint_ok(&case(""));
+    lint_ok(&case(" { message_seq: 0, record_seq: 2 }"));
+    let unknown = lint_err(&case(" { cookie_len: 0 }"));
+    assert!(
+        unknown.contains("`cookie_len` is not a known field of `HelloRequest`"),
+        "{unknown}"
+    );
+}
+
+/// Feature-gated `uut` knobs: parsed by kind, carried to the shim in its `uut`
+/// object, and a session's value replaces the test's.
+#[test]
+fn feature_gated_uut_knobs() {
+    use plzn::schema::KnobValue;
+    let case = |fields: &str| {
+        format!(
+            "plzn tls \"uut/knobs\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [dtls12]\n{fields}  }}\n  flow handshake {{\n    \
+             send AppData\n    recv AppData\n  }}\n  expect ok\n}}\n"
+        )
+    };
+    let source = case(
+        "    max_useless_records: none\n    session_ticket_lifetime: 0\n    \
+         status_request: false\n    psk_identity_hint: none\n    \
+         dtls_max_retransmissions: none\n    verify_prefs: none\n",
+    );
+    lint_ok(&source);
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    let uut = programs[0].uut.as_ref().unwrap();
+    assert_eq!(
+        uut.knobs,
+        vec![
+            ("max_useless_records".to_string(), KnobValue::None),
+            ("session_ticket_lifetime".to_string(), KnobValue::Count(0)),
+            ("status_request".to_string(), KnobValue::Bool(false)),
+            ("psk_identity_hint".to_string(), KnobValue::None),
+            ("dtls_max_retransmissions".to_string(), KnobValue::None),
+            ("verify_prefs".to_string(), KnobValue::None),
+        ]
+    );
+    assert_eq!(uut.dtls_max_retransmissions, None);
+    let cfg = plzn::shim::ShimConfig::for_program(&programs[0], None, None, Some("botan")).unwrap();
+    let json = serde_json::to_value(&cfg).unwrap();
+    assert_eq!(
+        json["uut"],
+        serde_json::json!({
+            "max_useless_records": "none",
+            "session_ticket_lifetime": 0,
+            "status_request": false,
+            "psk_identity_hint": "none",
+            "dtls_max_retransmissions": "none",
+            "verify_prefs": "none",
+        })
+    );
+
+    // A count where one is allowed; the older fields keep their typed form
+    // and send nothing in the `uut` object.
+    let counted = case("    max_useless_records: 4\n    dtls_max_retransmissions: 3\n");
+    lint_ok(&counted);
+    let file = plzn::parse::parse(&plzn::lex::lex(&counted).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    let uut = programs[0].uut.as_ref().unwrap();
+    assert_eq!(
+        uut.knobs,
+        vec![("max_useless_records".to_string(), KnobValue::Count(4))]
+    );
+    assert_eq!(uut.dtls_max_retransmissions, Some(3));
+    let plain = case("");
+    let file = plzn::parse::parse(&plzn::lex::lex(&plain).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    let cfg = plzn::shim::ShimConfig::for_program(&programs[0], None, None, Some("botan")).unwrap();
+    assert!(serde_json::to_value(&cfg).unwrap().get("uut").is_none());
+
+    // In a session's own block a knob replaces the test's value, and the
+    // knobs the session leaves alone stay.
+    let sessions = "plzn tls \"uut/knobs-in-a-session\" {\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+         uut server {\n    versions: [tls13]\n    max_useless_records: 4\n    status_request: false\n  }\n  \
+         session initial {\n    flow handshake {\n      send AppData\n      recv AppData\n      close\n    }\n    expect ok\n  }\n  \
+         session again [resumes: initial] {\n    uut {\n      max_useless_records: none\n    }\n    \
+         flow handshake {\n      send AppData\n      recv AppData\n    }\n    expect ok\n  }\n}\n";
+    lint_ok(sessions);
+    let file = plzn::parse::parse(&plzn::lex::lex(sessions).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    let knobs = |program: &plzn::ir::Program| {
+        let mut knobs = program.uut.as_ref().unwrap().knobs.clone();
+        knobs.sort_by(|a, b| a.0.cmp(&b.0));
+        knobs
+    };
+    assert_eq!(
+        knobs(&programs[0]),
+        vec![
+            ("max_useless_records".to_string(), KnobValue::Count(4)),
+            ("status_request".to_string(), KnobValue::Bool(false)),
+        ]
+    );
+    assert_eq!(
+        knobs(&programs[1]),
+        vec![
+            ("max_useless_records".to_string(), KnobValue::None),
+            ("status_request".to_string(), KnobValue::Bool(false)),
+        ]
+    );
+
+    let hint = lint_err(&case("    psk_identity_hint: 4\n"));
+    assert!(
+        hint.contains("uut.psk_identity_hint takes only `none`"),
+        "{hint}"
+    );
+    let twice = lint_err(&case(
+        "    status_request: true\n    status_request: false\n",
+    ));
+    assert!(twice.contains("status_request"), "{twice}");
+    lint_err(&case("    session_ticket_lifetime: none\n"));
+    lint_err(&case("    status_request: 1\n"));
+}
+
+/// `recv Exporter { unavailable: true }`: the UUT must refuse to export.
+#[test]
+fn exporter_may_be_required_to_refuse() {
+    let case = |exporter: &str| {
+        format!(
+            "plzn tls \"exporter/unavailable\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [tls12]\n  }}\n  flow handshake {{\n    \
+             send ClientHello {{ -ext extended_master_secret }}\n    {exporter}\n  }}\n  \
+             expect ok\n}}\n"
+        )
+    };
+    let source = case("recv Exporter { label: \"label\", context: \"\", unavailable: true }");
+    lint_ok(&source);
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert!(programs[0].steps.iter().any(|step| matches!(
+        step,
+        plzn::ir::Step::RecvExporter {
+            unavailable: true,
+            ..
+        }
+    )));
+    let requests = plzn::shim::key_material_for_program(&programs[0], 0);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].kind, "exporter_unavailable");
+
+    let plain = case("recv Exporter { label: \"label\", context: \"\" }");
+    let file = plzn::parse::parse(&plzn::lex::lex(&plain).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert_eq!(
+        plzn::shim::key_material_for_program(&programs[0], 0)[0].kind,
+        "exporter"
+    );
+
+    let not_true = lint_err(&case(
+        "recv Exporter { label: \"label\", unavailable: false }",
+    ));
+    assert!(not_true.contains("takes only `true`"), "{not_true}");
+    let twice = lint_err(&case(
+        "recv Exporter { label: \"label\", unavailable: true, unavailable: true }",
+    ));
+    assert!(
+        twice.contains("duplicate Exporter `unavailable`"),
+        "{twice}"
+    );
+}
+
+/// `lacks_random_suffix` on a ServerHello, once per value to rule out.
+#[test]
+fn server_hello_takes_lacks_random_suffix() {
+    let case = |matchers: &str| {
+        format!(
+            "plzn tls \"matcher/lacks-random-suffix\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut server {{\n    versions: [dtls12]\n  }}\n  flow handshake {{\n    \
+             recv ServerHello {{\n{matchers}    }}\n    send AppData\n    recv AppData\n  }}\n  \
+             expect ok\n}}\n"
+        )
+    };
+    lint_ok(&case(
+        "      lacks_random_suffix: [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x01]\n      \
+         lacks_random_suffix: [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x00]\n",
+    ));
+    let wrong_type = lint_err(&case("      lacks_random_suffix: true\n"));
+    assert!(wrong_type.contains("lacks_random_suffix"), "{wrong_type}");
+}
+
+/// `assert key_updates == N` counts the KeyUpdates the peer sent, in either
+/// role, and only where there is a KeyUpdate to count.
+#[test]
+fn assert_key_updates_takes_a_count_in_tls13() {
+    let case = |role: &str, version: &str, assert: &str| {
+        format!(
+            "plzn tls \"assert/key-updates\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n  \
+             uut {role} {{\n    versions: [{version}]\n  }}\n  flow handshake {{\n    \
+             send AppData\n    recv AppData\n  }}\n  {assert}\n  expect ok\n}}\n"
+        )
+    };
+    for role in ["server", "client"] {
+        let source = case(role, "tls13", "assert key_updates == 2");
+        lint_ok(&source);
+        let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+        let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+        assert!(
+            programs[0]
+                .asserts
+                .iter()
+                .any(|a| matches!(a, plzn::ir::Assert::KeyUpdates(2))),
+            "{role}"
+        );
+    }
+    lint_ok(&case("server", "tls13", "assert key_updates == 0"));
+
+    let tls12 = lint_err(&case("server", "tls12", "assert key_updates == 0"));
+    assert!(tls12.contains("needs TLS 1.3 or DTLS 1.3"), "{tls12}");
+    let negative = lint_err(&case("server", "tls13", "assert key_updates == -1"));
+    assert!(
+        negative.contains("takes a non-negative count"),
+        "{negative}"
+    );
+    let word = lint_err(&case("server", "tls13", "assert key_updates == true"));
+    assert!(word.contains("takes a non-negative count"), "{word}");
+}
+
+/// A `uut` block inside a session: the test's block with this session's
+/// fields in place of the test's.
+#[test]
+fn a_session_may_have_a_uut_block_of_its_own() {
+    let case = |test_uut: &str, session_uut: &str| {
+        format!(
+            "plzn tls \"session/uut\" {{\n  syntax 1.3\n  chain: [ecdsa_p256]\n{test_uut}  \
+             session initial {{\n    flow handshake {{\n      send AppData\n      recv AppData\n      close\n    }}\n    expect ok\n  }}\n  \
+             session again [resumes: initial] {{\n{session_uut}    flow handshake {{\n      send AppData\n      recv AppData\n    }}\n    expect ok\n  }}\n}}\n"
+        )
+    };
+    let test_uut = "  uut server {\n    versions: [tls12]\n    cipher_suites: [ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]\n  }\n";
+    let own = "    uut {\n      cipher_suites: [ECDHE_ECDSA_WITH_AES_256_GCM_SHA384]\n    }\n";
+    let source = case(test_uut, own);
+    lint_ok(&source);
+
+    // Each session is lowered with its own settings; the second session's
+    // block does not leak into the first, and the role and the fields it
+    // leaves alone are the test's.
+    let file = plzn::parse::parse(&plzn::lex::lex(&source).unwrap()).unwrap();
+    let programs = plzn::lower::lower(&file.tests[0]).unwrap();
+    assert_eq!(programs.len(), 2);
+    let suites = |program: &plzn::ir::Program| program.uut.as_ref().unwrap().cipher_suites.clone();
+    assert_eq!(suites(&programs[0]), vec![0xc02b]);
+    assert_eq!(suites(&programs[1]), vec![0xc02c]);
+    assert!(!programs[0].session_uut);
+    assert!(programs[1].session_uut);
+    assert_eq!(programs[1].subject, programs[0].subject);
+    assert_eq!(programs[1].version, programs[0].version);
+
+    let role = lint_err(&case(
+        test_uut,
+        "    uut server {\n      cipher_suites: [ECDHE_ECDSA_WITH_AES_256_GCM_SHA384]\n    }\n",
+    ));
+    assert!(
+        role.contains("a session's `uut` block takes no role"),
+        "{role}"
+    );
+
+    let twice = lint_err(&case(test_uut, &format!("{own}{own}")));
+    assert!(
+        twice.contains("more than one `uut` block in the same session"),
+        "{twice}"
+    );
+
+    let unknown = lint_err(&case(
+        test_uut,
+        "    uut {\n      no_such_field: 1\n    }\n",
+    ));
+    assert!(
+        unknown.contains("unknown uut field `no_such_field`"),
+        "{unknown}"
+    );
+
+    let repeated = lint_err(&case(
+        test_uut,
+        "    uut {\n      require_client_cert: true\n      require_client_cert: false\n    }\n",
+    ));
+    assert!(repeated.contains("require_client_cert"), "{repeated}");
+
+    let no_test_uut = lint_err(&case("", own));
+    assert!(
+        no_test_uut.contains("which must come before the session"),
+        "{no_test_uut}"
     );
 }

@@ -134,6 +134,12 @@ ShimConfig ShimConfig::from_json(const JsonValue& root) {
       }
    }
 
+   if(const auto* entries = root.find("connection_configs")) {
+      for(const auto& entry : entries->as_array()) {
+         c.connection_configs.push_back(ShimConfig::from_json(entry));
+      }
+   }
+
    c.cipher_suites = u16_array(root, "cipher_suites");
    c.curves = u16_array(root, "curves");
    c.signing_prefs = u16_array(root, "signing_prefs");
@@ -344,6 +350,30 @@ ShimConfig ShimConfig::from_json(const JsonValue& root) {
    }
    if(root.contains("records_per_traffic_key")) {
       c.records_per_traffic_key = static_cast<uint32_t>(root.int_or("records_per_traffic_key", 0));
+   }
+   if(const JsonValue* u = root.find("uut")) {
+      // A knob is a number, a boolean, or the string "none".
+      const auto is_none = [&](const char* key) {
+         const JsonValue* v = u->find(key);
+         return v != nullptr && v->is_string() && v->as_string() == "none";
+      };
+      const auto count = [&](const char* key) -> std::optional<uint32_t> {
+         const JsonValue* v = u->find(key);
+         if(v == nullptr || v->is_null() || v->is_string()) {
+            return std::nullopt;
+         }
+         return static_cast<uint32_t>(v->as_int());
+      };
+      c.max_useless_records = count("max_useless_records");
+      c.max_useless_records_none = is_none("max_useless_records");
+      c.session_ticket_lifetime = count("session_ticket_lifetime");
+      c.status_request = opt_bool(*u, "status_request");
+      c.psk_identity_hint_none = is_none("psk_identity_hint");
+      c.dtls_max_retransmissions_none = is_none("dtls_max_retransmissions");
+      c.verify_prefs_none = is_none("verify_prefs");
+      c.write_after_peer_close = count("write_after_peer_close");
+      c.use_ecc_point_compression = opt_bool(*u, "use_ecc_point_compression");
+      c.minimum_record_size = count("minimum_record_size");
    }
    c.extended_master_secret = opt_string(root, "extended_master_secret");
    c.encrypt_then_mac = opt_bool(root, "encrypt_then_mac");

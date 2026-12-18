@@ -1,0 +1,30 @@
+# A server that also speaks TLS 1.3 still resumes a TLS 1.2 session for a
+# client that offers TLS 1.2 only. Having the newer version enabled changes
+# which code reads the ClientHello first, and that code must not lose the
+# ticket on its way to the TLS 1.2 handshake.
+plzn tls "server/tls12-session-resumes-with-tls13-enabled" {
+  syntax 1.0
+  rfc 5077 section 3.1
+  chain: [default]
+  uut server { versions: [tls12, tls13] }
+  peer { capabilities: [session_ticket] }
+
+  session initial [version: tls12] {
+    flow handshake {
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial, version: tls12] {
+    flow handshake {
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == true
+  }
+}

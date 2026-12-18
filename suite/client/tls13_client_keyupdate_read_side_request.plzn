@@ -1,5 +1,5 @@
 plzn tls "client/tls13-client-keyupdate-read-side-request" {
-  syntax 1.0
+  syntax 1.3
   rfc 8446 section 4.6.3
   chain: [default]
   uut client {
@@ -18,5 +18,6 @@ plzn tls "client/tls13-client-keyupdate-read-side-request" {
     send AppData
     recv AppData
   }
+  assert key_updates == 1
   expect ok
 }

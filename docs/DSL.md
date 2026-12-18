@@ -125,7 +125,7 @@ by the bundled shims are `botan`, `openssl`, `rustls`, `gnutls`, `wolfssl`,
 ### Syntax version
 
 The first statement of every test is `syntax MAJOR.MINOR`: the revision of
-this language the test requires. The current revision is `1.2`. Each test
+this language the test requires. The current revision is `1.3`. Each test
 carries its own declaration; there is no file-level default. Only comments
 and blank lines may precede it, and it appears once.
 
@@ -146,7 +146,19 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `pad to N` modifier. Revision 1.2 added the `uut` fields
 `dtls_cookie_lifetime_s` and `dtls_restart_handover`, the flow statements
 `expect peer_restarts N` and `expect silence`, and the `message_seq` and
-`record_seq` matchers. A test that uses none of these may keep `syntax 1.0`.
+`record_seq` matchers. Revision 1.3 added `adopt` on
+`recv HelloVerifyRequest`, the `uut` block inside a `session`,
+`assert key_updates == N`, the `lacks_random_suffix` matcher on
+`recv ServerHello`, the `record_version` matcher on `recv ClientHello`,
+`unavailable: true` on `recv Exporter`, the DTLS step
+`pack_replayed_flight N`, `message_seq` on a DTLS 1.2 `send ClientHello`,
+`recv HelloRequest` in DTLS 1.2, `restart resume`, the `uut` fields
+`max_useless_records`, `session_ticket_lifetime`, `status_request`,
+`psk_identity_hint`, `write_after_peer_close`,
+`use_ecc_point_compression` and `minimum_record_size`, the matcher
+`record_length` on `recv AppData`, and the value `none` for `verify_prefs`
+and `dtls_max_retransmissions`. A test that uses none of these may keep
+`syntax 1.0`.
 
 ### Credentials
 
@@ -528,9 +540,11 @@ an `extensions` field accepts every edit in every protocol.
 send AppData { size: N, reply: M }
 send AppData { size: N, reply: none }
 recv AppData { size: N }
+recv AppData { size: N, record_length: L }
 send EarlyData { size: N }
 recv EarlyData { size: N }
 recv Exporter { label: "label", context: "context", length: N }
+recv Exporter { label: "label", context: "", unavailable: true }
 recv TLSUnique { unavailable: true }
 ```
 
@@ -546,8 +560,11 @@ Early data uses the same size-oriented interface in supported TLS 1.3
 resumption flows. `Exporter` compares locally derived and shim-reported
 exported key material: `label` is required, `context` defaults to `none`, and
 `length` defaults to 32 (accepted range 1–65535). An empty context string is
-distinct from `none`. TLS PRF-reserved labels are rejected. `TLSUnique`
-compares channel-binding data; `unavailable: true` checks its absence.
+distinct from `none`. TLS PRF-reserved labels are rejected. With
+`unavailable: true` the UUT must refuse the export instead (a TLS 1.2 session
+without the extended master secret, RFC 7627 5.4); a shim that cannot report
+a refusal skips the test. `TLSUnique` compares channel-binding data;
+`unavailable: true` checks its absence.
 
 ### Alerts, records, closing, and waiting
 
@@ -576,8 +593,14 @@ above. It sends under the current record keys without advancing handshake
 state. `close reset` requests an abortive transport close.
 
 `wait N ms` is a silence check: it waits for the specified nonnegative number
-of milliseconds and probes for unexpected peer traffic. It is not an
-unconditional sleep and is distinct from a DTLS virtual-clock advance.
+of milliseconds and fails if the peer has sent anything that no step read,
+whether it arrives during the wait or was left unread before it. An alert is
+reported as the alert and a close as the close; anything else fails the step
+and the report names it. It is not an unconditional sleep and is distinct from
+a DTLS virtual-clock advance. What a peer may send unasked at any time is let
+by: a TLS 1.3 NewSessionTicket or KeyUpdate, a close_notify warning from a DTLS
+1.2 client, and an ACK from a DTLS 1.3 client. `expect silence` checks the same
+thing at once, without waiting; that is the one difference between the two.
 
 ### Repetition, buffering, and renegotiation
 
@@ -777,6 +800,7 @@ session NAME {
   expect OUTCOME
 }
 session NAME [resumes: EARLIER_NAME, version: VERSION, force_resume: BOOL] {
+  uut { FIELD: VALUE ... }
   flow ...
   expect OUTCOME
   assert ...
@@ -785,9 +809,18 @@ session NAME [resumes: EARLIER_NAME, version: VERSION, force_resume: BOOL] {
 
 The square brackets here are **literal syntax** around optional qualifiers.
 Qualifiers are comma-separated; specify each at most once. `resumes` must
-refer to an earlier session. `version` must be enabled in the test's
-`uut.versions`. Omit the qualifier brackets when there are no qualifiers.
-There are no session-local UUT, peer, matrix, or credential blocks.
+refer to an earlier session. `version` must be enabled in the `uut.versions`
+the session runs with. Omit the qualifier brackets when there are no
+qualifiers. There are no session-local peer, matrix, or credential blocks.
+
+A session may have one `uut { ... }` block of its own (since 1.3). It has no
+role and takes the fields of the test's `uut client|server` block, which must
+come before the session. A field it sets replaces the test's value for that
+connection; every other field keeps the test's value, and later sessions
+start from the test's block again. The UUT is one process for the whole
+session sequence, so what it remembers from an earlier connection (a session,
+a ticket) meets the settings of this one. That is the point of the block: it
+tests what an endpoint does with a stored session after its policy changed.
 
 ```plzn
 plzn tls "tls13/ticket-resumption" {
@@ -889,9 +922,10 @@ arguments are shown in brackets; `INDICES` means a literal list such as
 | `discard_flight`, `hold_flight`, `hold_retransmit`, `release_flight [INDICES]` | Control queued flight delivery |
 | `retransmit_flight [split INDICES]`, `replay_flight N` | Retransmit or replay recorded traffic |
 | `interleave_flight [split]`, `future_seq_first` | Control flight ordering |
+| `pack_replayed_flight N` | Append an earlier flight's handshake messages to the pending flight's last record |
 | `map_record_sequences identity`, `map_record_sequences multiply N`, `map_record_sequences xor N` | Select a record-sequence mapping |
 | `set_mtu N` | Change the datagram size limit |
-| `rotate_cookie_secret`, `restart` | Cookie-key or endpoint lifecycle control |
+| `rotate_cookie_secret`, `restart [resume]` | Cookie-key or endpoint lifecycle control; `resume` (since 1.3) offers the session of the association given up |
 | `suppress_ack`, `expect_ack` | DTLS 1.3 ACK controls |
 | `send_ack SELECTION [outer_epoch N] [overflow_epoch]` | DTLS 1.3 ACK emission control |
 | `send_previous_epoch Finished`, `retransmit_previous_epoch Finished` | DTLS 1.3 previous-epoch Finished controls |
@@ -914,6 +948,12 @@ They compare the message's `message_seq` and the sequence number, without the
 epoch, of the record that held it. `record_seq` takes a `u32`. A
 `recv HelloVerifyRequest` with any matcher fails if the server sends a
 ServerHello in its place; without one it accepts that.
+
+`adopt` (since 1.3) is a receive field on `HelloVerifyRequest` in the same
+kind of test, and takes `true` (the default) or `false`. It says what plzn's
+client does with the message. With `adopt: false` the message is matched and
+then dropped: the client keeps its cookie, the ClientHello it is waiting on,
+and its place in the handshake.
 See the [DTLS guide](USAGE.md#dtls-12) for backend-specific operation details.
 
 ## Expectations and assertions
@@ -959,6 +999,7 @@ Assertions add checks to an otherwise successful outcome match:
 | `assert gcm_nonces_monotonic` | TLS 1.2 explicit GCM nonce ordering |
 | `assert max_datagram_size N` | DTLS datagram bound; positive u32 |
 | `assert new_session_tickets == N` | Observed ticket count; nonnegative integer |
+| `assert key_updates == N` | KeyUpdate messages received from the peer; nonnegative integer; TLS 1.3 or DTLS 1.3 |
 | `assert resumed == true\|false` | Actual resumption state |
 | `assert negotiated.cipher == SUITE` | Negotiated cipher suite |
 | `assert negotiated.early_data_accepted == true\|false` | TLS 1.3 early-data result |

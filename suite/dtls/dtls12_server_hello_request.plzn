@@ -1,0 +1,84 @@
+# A DTLS 1.2 server asks for a renegotiation with a HelloRequest (RFC 5246
+# 7.4.1.1) once application data has come in.
+#
+# RFC 6347 4.2.2: message_seq starts again with each handshake, and "in the
+# case of a rehandshake, this implies that the HelloRequest will have
+# message_seq = 0 and the ServerHello will have message_seq = 1". The
+# client's ClientHello is the first message of its side and is numbered 0.
+# Application data flows under the keys of each handshake in turn.
+plzn tls "dtls12/server-hello-request-starts-a-renegotiation" {
+  syntax 1.3
+  rfc 6347 section 4.2.2
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    renegotiation: both
+    hello_request_after_app_data: true
+    dtls_require_cookie: false
+  }
+  flow {
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+    recv HelloRequest { message_seq: 0 }
+    begin_renegotiation
+    send ClientHello
+    recv ServerHello { message_seq: 1 }
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# A server that lets only itself start a renegotiation. The ClientHello that
+# answers its HelloRequest is not a renegotiation the client began, so the
+# second handshake goes through.
+plzn tls "dtls12/server-hello-request-when-clients-may-not-renegotiate" {
+  syntax 1.3
+  rfc 5246 section 7.4.1.1
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    renegotiation: server
+    hello_request_after_app_data: true
+    dtls_require_cookie: false
+  }
+  flow {
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+    recv HelloRequest
+    begin_renegotiation
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

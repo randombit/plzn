@@ -1,0 +1,32 @@
+# The client of dtls12_reconnect.plzn kept its session through whatever made
+# it start over, and offers it in the ClientHello of the restart (RFC 6347
+# 4.2.8). RFC 5246 7.2.2 has a session forgotten when its connection ends in
+# a fatal alert. Giving an association up for a client that began again is
+# not that, so a server that takes the restart has no reason to refuse the
+# session, and the second handshake is an abbreviated one.
+plzn tls "dtls12/reconnect-resumes-the-session" {
+  syntax 1.3
+  rfc 6347 section 4.2.8
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_epoch0_restart: true
+  }
+  flow handshake after recv Finished {
+    send AppData
+    recv AppData
+    restart resume
+    send ClientHello
+    recv HelloVerifyRequest
+    send ClientHello
+    recv ServerHello
+    recv ChangeCipherSpec
+    recv Finished
+    send ChangeCipherSpec
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+  assert resumed == true
+}

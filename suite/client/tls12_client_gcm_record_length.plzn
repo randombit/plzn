@@ -1,0 +1,17 @@
+# RFC 5288 section 3: an AES-GCM record of TLS 1.2 is the 8-byte explicit
+# nonce, the ciphertext and the 16-byte tag, and nothing else: the AEAD
+# ciphers have no padding. A 32-byte write is one record of 56 bytes.
+plzn tls "client/tls12-gcm-record-length" {
+  syntax 1.3
+  rfc 5288 section 3
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [tls12]
+    cipher_suites: [ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]
+  }
+  flow handshake {
+    send AppData { size: 32, reply: 32 }
+    recv AppData { size: 32, record_length: 56 }
+  }
+  expect ok
+}

@@ -134,6 +134,10 @@ pub struct Program {
     /// Adversarial server mode: claim that an incompatible prior session was
     /// resumed even though the current-version ClientHello did not offer it.
     pub force_resumption: bool,
+    /// The session has a `uut` block of its own, so `uut` here differs from
+    /// the first session's and the shim has to be told what this connection
+    /// runs with.
+    pub session_uut: bool,
     /// Advertise psk_key_exchange_modes in the TLS 1.3 ClientHello so the
     /// server issues a NewSessionTicket. Set for the initial session of a
     /// resumption test; a realistic client always sends it, but eliciting a
@@ -239,6 +243,10 @@ pub enum Assert {
     /// NewSessionTicket messages arrived over the whole flow (read explicitly,
     /// swallowed while waiting for another message, or during a `wait`).
     NewSessionTickets(u32),
+    /// `assert key_updates == N`: exactly N KeyUpdate messages arrived from
+    /// the peer over the whole flow, whether an explicit `recv KeyUpdate` read
+    /// them or they were taken up while another message was awaited.
+    KeyUpdates(u32),
     /// `assert app_data_records == N`: exactly N application-data records
     /// arrived from the peer over the whole flow (every record of content type
     /// 23 the endpoint read, whether a `recv AppData` consumed it or not), so
@@ -352,6 +360,9 @@ pub struct UutConfig {
     pub dtls_restart_handover: Option<bool>,
     /// Botan `minimum_key_update_interval_ms` (0 = no rate limit).
     pub min_key_update_interval_ms: Option<u32>,
+    /// Feature-gated knobs (`schema::UUT_FEATURE_KNOBS`): sent in the `uut`
+    /// object of the shim's configuration, to a shim that lists `uut.NAME`.
+    pub knobs: Vec<(String, crate::schema::KnobValue)>,
     /// The shim's own PSK when it must differ from the `psk { }` block
     /// (hex secret / identity string): wrong-key and unknown-identity negatives.
     pub psk_secret: Option<String>,
@@ -2371,6 +2382,9 @@ pub enum Step {
     /// of exactly N plaintext bytes (tlsfuzzer's ExpectApplicationData(size)).
     RecvAppData {
         size: Option<usize>,
+        /// `record_length: N`: the step reads exactly one application-data
+        /// record, and the length field of its header is N.
+        record_length: Option<usize>,
         span: Span,
     },
     /// Compare RFC 5705 / RFC 8446 exported keying material with the value
@@ -2380,6 +2394,10 @@ pub enum Step {
         label: Vec<u8>,
         context: Option<Vec<u8>>,
         length: usize,
+        /// `unavailable: true`: the UUT must refuse to export (RFC 7627 5.4,
+        /// a TLS 1.2 session without the extended master secret). The shim
+        /// answers with one byte, 1 for a refusal.
+        unavailable: bool,
         span: Span,
     },
     /// Compare the RFC 5929 `tls-unique` channel binding (TLS 1.2 only).
@@ -2601,6 +2619,12 @@ pub enum DtlsOp {
     /// `replay_flight N`: send the Nth flight (1-based, counting every flushed
     /// datagram) again, byte-identical.
     ReplayFlight(usize),
+    /// `pack_replayed_flight N`: put the handshake messages of the Nth flight
+    /// this endpoint sent (1-based) after the last message of the pending
+    /// flight, inside the same record. The peer reads a live message and then
+    /// a stale one from one record, and must discard the stale one without
+    /// holding it against the live one (RFC 6347 4.2.2).
+    PackReplayedFlight(usize),
     /// Apply a deterministic mapping to every subsequently allocated outbound
     /// DTLS record sequence number. This produces validly authenticated records
     /// with large gaps or non-monotonic numbering for replay-window tests.
@@ -2636,6 +2660,10 @@ pub enum DtlsOp {
     /// epoch 0 on the same 5-tuple (RFC 6347 4.2.8; Botan
     /// `allow_dtls_epoch0_restart`).
     Restart,
+    /// `restart resume`: as `restart`, and the ClientHellos that follow offer
+    /// the session of the association the client gave up: the session ID the
+    /// server chose for it, and its ticket if the server issued one.
+    RestartResuming,
     /// `hvr_flood N max_answers M` (server): after the first ClientHello, send N
     /// HelloVerifyRequests with distinct cookies and require the client to
     /// answer at most M of them (RFC 6347 4.2.1 note; Botan
@@ -2689,6 +2717,7 @@ impl DtlsOp {
             DtlsOp::ReleaseFlight { records: None } => "release_flight".into(),
             DtlsOp::ReleaseFlight { records: Some(r) } => format!("release_flight {:?}", r),
             DtlsOp::ReplayFlight(n) => format!("replay_flight {}", n),
+            DtlsOp::PackReplayedFlight(n) => format!("pack_replayed_flight {}", n),
             DtlsOp::MapRecordSequences(DtlsSequenceMap::Identity) => {
                 "map_record_sequences identity".into()
             }
@@ -2719,6 +2748,7 @@ impl DtlsOp {
             DtlsOp::RetransmitPreviousEpochFinished => "retransmit_previous_epoch Finished".into(),
             DtlsOp::BeginRenegotiation => "begin_renegotiation".into(),
             DtlsOp::Restart => "restart".into(),
+            DtlsOp::RestartResuming => "restart resume".into(),
             DtlsOp::HvrFlood { count, max_answers } => {
                 format!("hvr_flood {} max_answers {}", count, max_answers)
             }
@@ -2826,6 +2856,213 @@ impl MessageConfig {
             send_ext_deltas.retain(|m| m.message != self.message);
             send_ext_deltas.extend(self.ext_deltas.clone());
         }
+    }
+}
+
+/// The handshake steps each of plzn's six drivers has code for. `lower`
+/// refuses any other, so a flow that lints is one its driver can run, and the
+/// drivers refuse them by the same list. A step listed here can still fail in
+/// a state the driver does not take it in; that is a run-time matter.
+///
+/// The driver is chosen by protocol, version and role (`build_endpoint`):
+/// DTLS 1.2 has its own pair, TLS 1.0 to 1.2 share one, and TLS 1.3 and
+/// DTLS 1.3 share one.
+pub fn driver_runs(
+    protocol: Protocol,
+    version: TlsVersion,
+    plzn_is_client: bool,
+    step: HandshakeStep,
+) -> bool {
+    use HandshakeStep::{Recv, Send};
+    use MessageKind as M;
+    let tls13 = version == TlsVersion::Tls13;
+    let dtls12 = protocol == Protocol::Dtls && !tls13;
+    match (dtls12, tls13, plzn_is_client) {
+        (true, _, true) => matches!(
+            step,
+            Send(
+                M::ClientHello
+                    | M::Certificate
+                    | M::ClientKeyExchange
+                    | M::CertificateVerify
+                    | M::ChangeCipherSpec
+                    | M::Finished
+            ) | Recv(
+                M::HelloVerifyRequest
+                    | M::ServerHello
+                    | M::Certificate
+                    | M::CertificateStatus
+                    | M::ServerKeyExchange
+                    | M::CertificateRequest
+                    | M::ServerHelloDone
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::NewSessionTicket
+                    | M::HelloRequest
+            )
+        ),
+        (true, _, false) => matches!(
+            step,
+            Recv(
+                M::ClientHello
+                    | M::Certificate
+                    | M::ClientKeyExchange
+                    | M::CertificateVerify
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::Alert
+            ) | Send(
+                M::HelloVerifyRequest
+                    | M::ServerHello
+                    | M::Certificate
+                    | M::CertificateStatus
+                    | M::ServerKeyExchange
+                    | M::CertificateRequest
+                    | M::ServerHelloDone
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::NewSessionTicket
+                    | M::HelloRequest
+            )
+        ),
+        (false, false, true) => matches!(
+            step,
+            Send(
+                M::ClientHello
+                    | M::Certificate
+                    | M::ClientKeyExchange
+                    | M::CertificateVerify
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::Heartbeat
+            ) | Recv(
+                M::ServerHello
+                    | M::Certificate
+                    | M::CertificateStatus
+                    | M::ServerKeyExchange
+                    | M::CertificateRequest
+                    | M::ServerHelloDone
+                    | M::NewSessionTicket
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::HelloRequest
+                    | M::Heartbeat
+            )
+        ),
+        (false, false, false) => matches!(
+            step,
+            Recv(
+                M::ClientHello
+                    | M::Certificate
+                    | M::ClientKeyExchange
+                    | M::CertificateVerify
+                    | M::ChangeCipherSpec
+                    | M::Finished
+            ) | Send(
+                M::ServerHello
+                    | M::Certificate
+                    | M::CertificateStatus
+                    | M::ServerKeyExchange
+                    | M::CertificateRequest
+                    | M::ServerHelloDone
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::NewSessionTicket
+                    | M::HelloRequest
+                    | M::Heartbeat
+            )
+        ),
+        // ClientKeyExchange, ServerKeyExchange, ServerHelloDone and a received
+        // ChangeCipherSpec are the TLS 1.2 handshake this client follows when
+        // a server answers its TLS 1.3 hello with an older version.
+        (false, true, true) => matches!(
+            step,
+            Send(
+                M::ClientHello
+                    | M::EndOfEarlyData
+                    | M::Certificate
+                    | M::CompressedCertificate
+                    | M::CertificateVerify
+                    | M::ClientKeyExchange
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::Heartbeat
+            ) | Recv(
+                M::HelloRetryRequest
+                    | M::ServerHello
+                    | M::EncryptedExtensions
+                    | M::CertificateRequest
+                    | M::Certificate
+                    | M::CompressedCertificate
+                    | M::CertificateVerify
+                    | M::ServerKeyExchange
+                    | M::ServerHelloDone
+                    | M::NewSessionTicket
+                    | M::ChangeCipherSpec
+                    | M::Finished
+                    | M::Heartbeat
+            )
+        ),
+        (false, true, false) => matches!(
+            step,
+            Recv(
+                M::ClientHello
+                    | M::Certificate
+                    | M::CertificateVerify
+                    | M::Finished
+                    | M::EndOfEarlyData
+                    | M::Alert
+            ) | Send(
+                M::HelloVerifyRequest
+                    | M::HelloRetryRequest
+                    | M::ServerHello
+                    | M::EncryptedExtensions
+                    | M::Certificate
+                    | M::CompressedCertificate
+                    | M::CertificateRequest
+                    | M::CertificateVerify
+                    | M::Finished
+                    | M::NewSessionTicket
+                    | M::ChangeCipherSpec
+                    | M::Heartbeat
+            )
+        ),
+    }
+}
+
+/// The name of the driver [`driver_runs`] speaks for, for diagnostics.
+pub fn driver_name(protocol: Protocol, version: TlsVersion, plzn_is_client: bool) -> String {
+    let role = if plzn_is_client { "client" } else { "server" };
+    let stack = match (protocol == Protocol::Dtls, version == TlsVersion::Tls13) {
+        (true, false) => "DTLS 1.2",
+        (true, true) => "DTLS 1.3",
+        (false, true) => "TLS 1.3",
+        (false, false) => "TLS 1.2",
+    };
+    format!("{stack} {role}")
+}
+
+/// Why a DTLS 1.2 driver cannot run a flight operation, or `None` when it
+/// can. Same purpose as [`dtls12_driver_runs`].
+pub fn dtls12_driver_refuses_op(plzn_is_client: bool, op: &DtlsOp) -> Option<&'static str> {
+    match op {
+        DtlsOp::SuppressAck
+        | DtlsOp::SetMtu(_)
+        | DtlsOp::SendAck { .. }
+        | DtlsOp::ExpectAck
+        | DtlsOp::SendPreviousEpochFinished
+        | DtlsOp::RetransmitPreviousEpochFinished => Some("needs DTLS 1.3"),
+        DtlsOp::HvrFlood { .. } if plzn_is_client => {
+            Some("is a step of plzn's DTLS server; it needs `uut client`")
+        }
+        DtlsOp::BeginRenegotiation if !plzn_is_client => Some(
+            "is a step of plzn's DTLS client; with `uut client`, `send HelloRequest` opens a \
+             renegotiation",
+        ),
+        DtlsOp::Restart | DtlsOp::RestartResuming if !plzn_is_client => {
+            Some("is a step of plzn's DTLS client; it needs `uut server`")
+        }
+        _ => None,
     }
 }
 
@@ -3313,6 +3550,9 @@ impl Step {
             },
             Step::RecvAppData { size: None, .. } => "recv AppData".into(),
             Step::RecvAppData { size: Some(n), .. } => format!("recv AppData (size {})", n),
+            Step::RecvExporter {
+                unavailable: true, ..
+            } => "recv Exporter (unavailable)".into(),
             Step::RecvExporter { length, .. } => {
                 format!("recv Exporter ({} bytes)", length)
             }

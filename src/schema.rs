@@ -224,6 +224,13 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             ("raw_body", FieldType::Bytes),
             ("format", FieldType::Enum),
             ("cipher_specs", FieldType::Bytes),
+            // Matcher-only: the version in the header of every handshake
+            // record that carried the message (TLS, not DTLS).
+            ("record_version", FieldType::U16),
+            // Override-only (plzn as a DTLS 1.2 client, a flow of explicit
+            // steps): the message_seq this ClientHello goes out with. The
+            // messages after it count on from there.
+            ("message_seq", FieldType::U16),
             ("legacy_version", FieldType::U16),
             ("random", FieldType::Bytes),
             ("legacy_session_id", FieldType::Bytes),
@@ -317,6 +324,10 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             // Matcher-only: assert ServerHello.random ends with these bytes -- used
             // for the TLS 1.3 downgrade sentinel (RFC 8446 4.1.3).
             ("random_suffix", FieldType::Bytes),
+            // Matcher-only: assert ServerHello.random does NOT end with these
+            // bytes -- a server that negotiates its own highest version must
+            // not set a downgrade sentinel.
+            ("lacks_random_suffix", FieldType::Bytes),
             // T2 matcher: exactly this set of extension types (any order;
             // names or wire values), RFC 8446 4.2 / tlsfuzzer
             // ExpectServerHello(extensions=...).
@@ -421,6 +432,12 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             // (ECDHE point or DHE Ys), for `key_share: capture $ks`.
             ("key_share", FieldType::Bytes),
         ],
+        // Matcher-only (DTLS 1.2 client): how the message arrived. RFC 6347
+        // 4.2.2 has a HelloRequest numbered 0.
+        "HelloRequest" => &[
+            ("message_seq", FieldType::U16),
+            ("record_seq", FieldType::U32),
+        ],
         // Matcher-only (DTLS client): the cookie's length / exact value.
         "HelloVerifyRequest" => &[
             ("legacy_version", FieldType::U16),
@@ -430,6 +447,10 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
             // number of the record that held it.
             ("message_seq", FieldType::U16),
             ("record_seq", FieldType::U32),
+            // `adopt: false`: match the message and leave the client's
+            // handshake as it was (a HelloVerifyRequest that answers a
+            // ClientHello the client has moved past).
+            ("adopt", FieldType::Enum),
         ],
         // CertificateRequest: TLS 1.2 / DTLS server overrides (certificate_types,
         // signature_algorithms) and client matchers for every version
@@ -449,11 +470,17 @@ pub fn fields_for(msg: &str) -> &'static [(&'static str, FieldType)] {
         ],
         "KeyUpdate" => &[("request_update", FieldType::Enum)],
         // `send AppData { size: N, reply: M }` and `recv AppData { size: N }`.
-        "AppData" => &[("size", FieldType::U32), ("reply", FieldType::U32)],
+        "AppData" => &[
+            ("size", FieldType::U32),
+            ("reply", FieldType::U32),
+            // Matcher-only (TLS): the length field of the one record read.
+            ("record_length", FieldType::U32),
+        ],
         "Exporter" => &[
             ("label", FieldType::Bytes),
             ("context", FieldType::Bytes),
             ("length", FieldType::U32),
+            ("unavailable", FieldType::Enum),
         ],
         "TLSUnique" => &[("unavailable", FieldType::Enum)],
         "EarlyData" => &[("size", FieldType::U32)],
@@ -1645,4 +1672,51 @@ mod named_constant_tests {
         assert_eq!(domain_name(NameDomain::CertType, 64), Some("ecdsa_sign"));
         assert_eq!(domain_name(NameDomain::Extension, 0x0a0a), None);
     }
+}
+
+/// What a feature-gated `uut` knob takes as its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnobKind {
+    /// `true` or `false`.
+    Bool,
+    /// A count, 0 through 4294967295.
+    Count,
+    /// A count, or `none` for "no limit".
+    CountOrNone,
+    /// `none` only: the knob takes the thing away.
+    NoneOnly,
+}
+
+/// The value written for a feature-gated `uut` knob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnobValue {
+    Bool(bool),
+    Count(u32),
+    None,
+}
+
+/// `uut` knobs that reach the shim in the `uut` object of its configuration
+/// and that only a shim listing the feature `uut.NAME` is sent. A shim that
+/// does not list it skips the test, so a knob one library has needs no line
+/// in the shims of the others.
+///
+/// `dtls_max_retransmissions` and `verify_prefs` are older fields with typed
+/// values of their own; only their `none` form goes this way.
+pub const UUT_FEATURE_KNOBS: &[(&str, KnobKind)] = &[
+    ("max_useless_records", KnobKind::CountOrNone),
+    ("session_ticket_lifetime", KnobKind::Count),
+    ("status_request", KnobKind::Bool),
+    ("psk_identity_hint", KnobKind::NoneOnly),
+    ("dtls_max_retransmissions", KnobKind::NoneOnly),
+    ("verify_prefs", KnobKind::NoneOnly),
+    ("write_after_peer_close", KnobKind::Count),
+    ("use_ecc_point_compression", KnobKind::Bool),
+    ("minimum_record_size", KnobKind::Count),
+];
+
+pub fn uut_feature_knob(name: &str) -> Option<KnobKind> {
+    UUT_FEATURE_KNOBS
+        .iter()
+        .find(|(knob, _)| *knob == name)
+        .map(|(_, kind)| *kind)
 }

@@ -160,6 +160,63 @@ void test_config_full() {
    check(resumed.early_data_send == 16 && resumed.early_data_expect == 48 && resumed.expect_early_data_accepted == true,
          "per-connection early data");
    check(c.for_connection(0).expect_early_data_accepted == std::nullopt, "initial connection has no early data assertion");
+
+   // A session's own `uut` block: one whole configuration per connection.
+   // The run's endpoint and self-check stay those of the top-level object.
+   const char* per_connection = R"({
+      "role": "server",
+      "runner": { "host": "127.0.0.1", "port": 4433 },
+      "shim_id": 9,
+      "resume_count": 1,
+      "cipher_suites": [49195],
+      "expect": { "cipher": 49195 },
+      "connection_configs": [
+         { "role": "server", "runner": { "host": "127.0.0.1", "port": 1 }, "cipher_suites": [49195] },
+         { "role": "server", "runner": { "host": "127.0.0.1", "port": 1 }, "cipher_suites": [49196],
+           "verify": { "require_client_cert": true }, "expect": { "cipher": 49196 } }
+      ]
+   })";
+   const ShimConfig pc = ShimConfig::from_json(JsonValue::parse(per_connection));
+   check(pc.connection_configs.size() == 2, "connection_configs parsed");
+   const auto second = pc.for_connection(1);
+   check(second.cipher_suites == std::vector<uint16_t>({49196}), "per-connection cipher suites");
+   check(second.verify.require_client_cert, "per-connection client auth");
+   check(!pc.for_connection(0).verify.require_client_cert, "first connection keeps its own policy");
+   check(second.runner.port == 4433 && second.shim_id == 9 && second.resume_count == 1,
+         "per-connection config keeps the run's endpoint");
+   check(second.expect.cipher == 49195, "per-connection config keeps the run's self-check");
+   check(second.connection_configs.empty(), "selected config carries no nested configs");
+
+   // The `uut` object: feature-gated knobs, each a number, a boolean, or the
+   // string "none".
+   const ShimConfig knobs = ShimConfig::from_json(JsonValue::parse(R"({
+      "role": "server",
+      "runner": { "host": "127.0.0.1", "port": 4433 },
+      "uut": { "max_useless_records": 4, "session_ticket_lifetime": 0, "status_request": false,
+               "psk_identity_hint": "none", "dtls_max_retransmissions": "none", "verify_prefs": "none" }
+   })"));
+   check(knobs.max_useless_records == 4u && !knobs.max_useless_records_none, "uut.max_useless_records count");
+   check(knobs.session_ticket_lifetime == 0u, "uut.session_ticket_lifetime of zero is a value");
+   check(knobs.status_request == false, "uut.status_request");
+   check(knobs.psk_identity_hint_none && knobs.dtls_max_retransmissions_none && knobs.verify_prefs_none,
+         "uut none-only knobs");
+   const ShimConfig no_limit = ShimConfig::from_json(JsonValue::parse(R"({
+      "role": "server",
+      "runner": { "host": "127.0.0.1", "port": 4433 },
+      "uut": { "max_useless_records": "none", "write_after_peer_close": 5, "use_ecc_point_compression": true, "minimum_record_size": 2048 }
+   })"));
+   check(no_limit.write_after_peer_close == 5u && !c.write_after_peer_close.has_value(),
+         "uut.write_after_peer_close");
+   check(no_limit.use_ecc_point_compression == true && !c.use_ecc_point_compression.has_value(),
+         "uut.use_ecc_point_compression");
+   check(no_limit.minimum_record_size == 2048u && !c.minimum_record_size.has_value(), "uut.minimum_record_size");
+   check(no_limit.max_useless_records_none && !no_limit.max_useless_records.has_value(),
+         "uut.max_useless_records none");
+   check(!no_limit.session_ticket_lifetime.has_value() && !no_limit.status_request.has_value() &&
+            !no_limit.psk_identity_hint_none && !no_limit.verify_prefs_none,
+         "absent uut knobs stay unset");
+   check(!c.max_useless_records.has_value() && !c.max_useless_records_none && !c.dtls_max_retransmissions_none,
+         "no uut object leaves every knob unset");
    check(c.cipher_suites.size() == 2 && c.cipher_suites[0] == 4865, "cipher_suites");
    check(c.curves.size() == 2 && c.curves[1] == 29, "curves");
    check(c.signing_prefs.size() == 2 && c.signing_prefs[0] == 1027, "signing_prefs");
