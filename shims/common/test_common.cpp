@@ -170,6 +170,7 @@ void test_config_full() {
       "resume_count": 1,
       "cipher_suites": [49195],
       "expect": { "cipher": 49195 },
+      "key_material": [{ "connection": 1, "kind": "exporter", "length": 32 }],
       "connection_configs": [
          { "role": "server", "runner": { "host": "127.0.0.1", "port": 1 }, "cipher_suites": [49195] },
          { "role": "server", "runner": { "host": "127.0.0.1", "port": 1 }, "cipher_suites": [49196],
@@ -185,6 +186,8 @@ void test_config_full() {
    check(second.runner.port == 4433 && second.shim_id == 9 && second.resume_count == 1,
          "per-connection config keeps the run's endpoint");
    check(second.expect.cipher == 49195, "per-connection config keeps the run's self-check");
+   check(second.key_material.size() == 1 && second.key_material.front().connection == 1,
+         "per-connection config keeps the run's exporter indices");
    check(second.connection_configs.empty(), "selected config carries no nested configs");
 
    // The `uut` object: feature-gated knobs, each a number, a boolean, or the

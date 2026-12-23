@@ -1,7 +1,7 @@
 plzn tls "client/tls13-client-psk-unknown-identity" {
   syntax 1.0
   rfc 8446 section 4.2.11
-  chain: []
+  chain: [default]
   psk {
     identity: "plzn-psk-id"
     secret: "6f6c6f6c6f6c6f6c"
@@ -15,5 +15,27 @@ plzn tls "client/tls13-client-psk-unknown-identity" {
     send AppData
     recv AppData
   }
+  assert resumed == false
+  expect ok
+}
+
+plzn tls "client/tls13-client-psk-known-identity" {
+  syntax 1.0
+  rfc 8446 section 4.2.11
+  chain: []
+  psk {
+    identity: "plzn-psk-id"
+    secret: "6f6c6f6c6f6c6f6c"
+  }
+  uut client {
+    versions: [tls13]
+    psk_identity: "plzn-psk-id"
+  }
+  flow handshake {
+    recv ClientHello { has_ext: pre_shared_key }
+    send AppData
+    recv AppData
+  }
+  assert resumed == true
   expect ok
 }

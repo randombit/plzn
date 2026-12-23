@@ -1,5 +1,5 @@
 plzn tls "server/tls12-renegotiation-disabled-client-cert/secure-renegotiation-with-client-cert" {
-  syntax 1.0
+  syntax 1.4
   rfc 5246 section 7.4.1.1
   chain: [default]
   uut server {
@@ -14,7 +14,28 @@ plzn tls "server/tls12-renegotiation-disabled-client-cert/secure-renegotiation-w
     send AppData
     recv AppData
   }
+  assert certificate_requested == true
   expect ok
+}
+
+plzn tls "server/tls12-renegotiation-disabled-client-cert/renegotiation-requires-client-cert" {
+  syntax 1.0
+  rfc 5246 section 7.4.1.1
+  chain: [default]
+  client_chain: []
+  uut server {
+    versions: [tls12]
+    hello_request_after_app_data: true, require_client_cert_on_renegotiation: true
+  }
+  flow handshake {
+    send AppData
+    recv AppData
+    recv HelloRequest
+    renegotiate
+    send AppData
+    recv AppData
+  }
+  expect alert fatal/handshake_failure
 }
 
 plzn tls "server/tls12-renegotiation-disabled-client-cert/insecure-renegotiation-after-hello-request" {
@@ -59,7 +80,7 @@ plzn tls "server/tls12-renegotiation-disabled-client-cert/renegotiation-refused-
 # client-initiated renegotiation, so a server that only permits
 # server-initiated renegotiation must take it.
 plzn tls "server/tls12-renegotiation-disabled-client-cert/server-initiated-only" {
-  syntax 1.0
+  syntax 1.4
   rfc 5246 section 7.4.1.1
   chain: [default]
   uut server {
@@ -75,5 +96,6 @@ plzn tls "server/tls12-renegotiation-disabled-client-cert/server-initiated-only"
     send AppData
     recv AppData
   }
+  assert certificate_requested == false
   expect ok
 }

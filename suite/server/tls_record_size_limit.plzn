@@ -32,11 +32,12 @@ plzn tls "server/tls12-record-size-limit/server-sent-size-tls12" {
 }
 
 plzn tls "server/tls13-record-size-limit/server-sent-size-tls13" {
-  syntax 1.0
+  syntax 1.3
   rfc 8449 section 4
   chain: [default]
   uut server {
     versions: [tls13]
+    cipher_suites: [AES_128_GCM_SHA256]
   }
   skip boringssl "does not implement record_size_limit"
   skip go "does not implement record_size_limit"
@@ -52,8 +53,8 @@ plzn tls "server/tls13-record-size-limit/server-sent-size-tls13" {
     recv Finished
     send Finished
     send AppData { size: 744 }
-    recv AppData { size: 512 }
-    recv AppData { size: 232 }
+    recv AppData { size: 512, record_length: 529 }
+    recv AppData { size: 232, record_length: 249 }
     close alert warning/close_notify
   }
   expect ok

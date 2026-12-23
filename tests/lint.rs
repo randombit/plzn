@@ -400,13 +400,13 @@ fn syntax_declaration_is_required_first_and_once() {
     for head in ["", "  rfc 8446 section 4.1.2\n  syntax 1.0"] {
         let rendered = lint_err(&with_head(head));
         assert!(
-            rendered.contains("expected `syntax 1.3` as the first statement of the test"),
+            rendered.contains("expected `syntax 1.4` as the first statement of the test"),
             "{head:?}: {rendered}"
         );
     }
     let empty = lint_err("plzn tls \"syntax/empty\" {}\n");
     assert!(
-        empty.contains("expected `syntax 1.3`") && empty.contains("found `}`"),
+        empty.contains("expected `syntax 1.4`") && empty.contains("found `}`"),
         "{empty}"
     );
     let duplicate = lint_err(&with_head("  syntax 1.0\n  syntax 1.0"));
@@ -423,16 +423,16 @@ fn unsupported_syntax_versions_are_rejected_before_the_body_is_read() {
     // body still has to tokenize: the whole file is lexed before any parsing.)
     for (version, expected) in [
         (
-            "1.4",
-            "test requires syntax 1.4, which is newer than the syntax 1.3 this plzn implements",
+            "1.5",
+            "test requires syntax 1.5, which is newer than the syntax 1.4 this plzn implements",
         ),
         (
             "2.0",
-            "syntax 2.0 is not supported; this plzn implements syntax 1.3",
+            "syntax 2.0 is not supported; this plzn implements syntax 1.4",
         ),
         (
             "0.1",
-            "syntax 0.1 is not supported; this plzn implements syntax 1.3",
+            "syntax 0.1 is not supported; this plzn implements syntax 1.4",
         ),
     ] {
         let source = format!(
@@ -5991,4 +5991,53 @@ fn a_session_may_have_a_uut_block_of_its_own() {
         no_test_uut.contains("which must come before the session"),
         "{no_test_uut}"
     );
+}
+
+#[test]
+fn handshake_observations_and_policy_controls_are_scoped() {
+    let case = |role: &str, version: &str, policy: &str, assertion: &str| {
+        format!(
+            r#"plzn tls "assert/handshake" {{
+  syntax 1.4
+  chain: [ecdsa_p256]
+  uut {role} {{
+    versions: [{version}]
+    {policy}
+  }}
+  flow handshake {{
+    send AppData
+    recv AppData
+  }}
+  {assertion}
+  expect ok
+}}
+"#
+        )
+    };
+    let ccs = "assert compatibility_ccs == 1";
+    let request = "assert certificate_requested == true";
+    for role in ["client", "server"] {
+        lint_ok(&case(role, "tls13", "", ccs));
+        for version in ["tls12", "dtls13"] {
+            assert!(lint_err(&case(role, version, "", ccs)).contains("requires TLS 1.3"));
+        }
+    }
+    lint_ok(&case("server", "tls12", "", request));
+    for (role, version) in [
+        ("client", "tls12"),
+        ("server", "tls13"),
+        ("server", "dtls12"),
+    ] {
+        assert!(lint_err(&case(role, version, "", request)).contains("certificate_requested"));
+    }
+    for invalid in ["-1", "true"] {
+        let assertion = format!("assert compatibility_ccs == {invalid}");
+        assert!(lint_err(&case("server", "tls13", "", &assertion)).contains("non-negative count"));
+    }
+    assert!(
+        lint_err(&case("server", "tls13", "dtls_deferred_timers: true", ""))
+            .contains("requires DTLS")
+    );
+    let conflict = "default_cipher_suites: true\n    cipher_suites: [AES_128_GCM_SHA256]";
+    assert!(lint_err(&case("client", "tls13", conflict, "")).contains("conflicts with explicit"));
 }

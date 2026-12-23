@@ -260,10 +260,15 @@ holds one complete configuration object per connection, in order. The shim
 builds each connection from the matching entry and keeps its process, and with
 it every session and ticket it holds, across them: the test is about what the
 library does with a stored session once its policy has changed. The runner
-endpoint, `shim_id`, `resume_count`, `expectations` and the two
+endpoint, `shim_id`, `resume_count`, `expect`, `key_material` and the two
 `connection_*` lists of the top-level object apply to the whole run.
 `ShimConfig::for_connection` in `common/plzn_shim.h` returns the configuration
-to use for a connection.
+to use for a connection. Each exporter request carries its connection
+index. Botan checks support for every resolved configuration before opening
+the first connection. TLS uses Botan's wall clock. DTLS advances the wall
+clock and the monotonic timer together on each virtual clock step.
+A connection with `session_tickets: 0` uses a no-op
+session manager, leaving the shared cache available to later connections.
 
 `connection_early_data` optionally supplies one `{ "send": N, "expect": N,
 "accepted": true|false|null }` object per connection. It overrides the
@@ -286,6 +291,11 @@ The nonblocking-pipe supervisor currently requires Unix.
 
 A shim may hold several chains and must pick the one its peer can use:
 
+- `credentials.trust_file` supplies the resolved server certificates to a
+  verifying client. `credentials.peer_spki_hex` lists the trusted raw keys as
+  hex-encoded DER SubjectPublicKeyInfo values. A shim advertising
+  `verify_raw_public_key` must check those keys when verification is enabled.
+  Botan rejects a missing or unmatched pin in that mode.
 - `credentials.chains` is the list the shim SERVES (server role);
   `credentials.client_chains` the list it PRESENTS when a server asks for a
   client certificate (client role). Each entry names its PEM files and the
@@ -325,8 +335,13 @@ the corpus cases follow once the DSL's `chain: [...]` selector lands.
 
 ## Expectations and exit status
 
-The shim self-checks `expectations` and exits non-zero with a diagnostic on
-mismatch, just like BoGo. On a handshake/alert failure the shim maps the
+The shim checks `expect` and exits non-zero with a diagnostic on mismatch.
+Botan preserves a failed self-check even when a later TLS alert matches the
+test expectation. Its shim rejects unsupported assertions before connecting,
+including named handshake errors. An empty `handshake_error` accepts any
+handshake failure.
+
+On a handshake/alert failure the shim maps the
 library's error string to a canonical code (see `common/plzn_shim.h`) so the
 runner can assert on an implementation-independent alert/error taxonomy rather
 than raw library messages.
@@ -436,6 +451,9 @@ What each library can switch, from its API. "partial" = only some values.
 | `max_cert_list: N` | `maximum_certificate_chain_size` | `SSL_CTX_set_max_cert_list` | no configurable limit | done (rustls SKIPs) |
 | `extended_master_secret: require \| allow \| off` | `require_extended_master_secret` (require/allow) | `SSL_OP_NO_EXTENDED_MASTER_SECRET` (off/allow) | `require_ems` (require/allow) | done; the value a library lacks (`off` on Botan/rustls, `require` on OpenSSL) SKIPs |
 | `encrypt_then_mac: bool` | `negotiate_encrypt_then_mac` | `SSL_OP_NO_ENCRYPT_THEN_MAC` | no CBC (`true` SKIPs) | done |
+| `default_cipher_suites: true` | `Policy().ciphersuite_list(version)` without the shim's additional suites | skipped | skipped | independent of group policy |
+| `dtls_deferred_timers: true` | `tls_register_deferred_operation` with virtual deadlines (3.14+) | skipped | skipped | the default polls `timeout_check` |
+| `key_update: true` | `update_traffic_keys(false)` after the TLS 1.3 handshake | unsupported | unsupported | once per connection |
 | `middlebox_compat: bool` | `tls_13_middlebox_compatibility_mode` | `SSL_OP_ENABLE_MIDDLEBOX_COMPAT` | always on (`false` SKIPs) | done |
 | `min_key_update_interval_ms: N` | `minimum_key_update_interval_ms` (the shim's TLS monotonic clock is real time, so the limit counts) | no rate limit (`0` only) | no rate limit (`0` only) | done |
 | `psk_secret: "hex"` / `psk_identity: "..."` | `Credentials_Manager::psk` / `find_preshared_keys` | PSK callbacks | no external PSK | done; overrides the mirrored `psk { }` block on the shim side only (wrong-key / unknown-identity negatives) |

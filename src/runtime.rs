@@ -357,6 +357,36 @@ fn eval_asserts(
                     Some(_) => {}
                 }
             }
+            Assert::CertificateRequested(want) => {
+                let expected = format!("certificate_requested == {want}");
+                match client.certificate_requested() {
+                    None => {
+                        return Some((
+                            expected,
+                            "this endpoint does not track CertificateRequest".into(),
+                        ));
+                    }
+                    Some(got) if got != *want => {
+                        return Some((expected, format!("certificate_requested == {got}")));
+                    }
+                    Some(_) => {}
+                }
+            }
+            Assert::CompatibilityCcs(want) => {
+                let expected = format!("{want} compatibility ChangeCipherSpec record(s)");
+                match client.compatibility_ccs_received() {
+                    None => {
+                        return Some((
+                            expected,
+                            "this endpoint does not count compatibility CCS records".into(),
+                        ));
+                    }
+                    Some(got) if got != *want => {
+                        return Some((expected, format!("{got} received")));
+                    }
+                    Some(_) => {}
+                }
+            }
             Assert::KeyUpdates(want) => {
                 let expected = format!("{} KeyUpdate message(s)", want);
                 match client.key_updates_received() {

@@ -6,7 +6,7 @@ plzn tls "dtls12/client-does-not-offer-obsolete-key-exchange" {
   chain: [default]
   uut client { versions: [dtls12] }
   xfail openssl "still offers finite-field DHE and RSA key-transport suites by default"
-  xfail botan "still offers finite-field DHE and RSA key-transport suites by default"
+  xfail botan "the shim adds all supported suites to the default cipher list"
   xfail gnutls "still offers finite-field DHE and RSA key-transport suites by default"
   xfail boringssl "still offers RSA key-transport suites by default"
   flow handshake {
@@ -18,13 +18,28 @@ plzn tls "dtls12/client-does-not-offer-obsolete-key-exchange" {
   xfail libressl "still offers finite-field DHE and RSA key-transport suites by default"
 }
 
+plzn tls "dtls12/client-does-not-offer-obsolete-key-exchange/default-cipher-suites" {
+  syntax 1.4
+  rfc 10015 section 2
+  rfc 10015 section 3
+  rfc 10015 section 4
+  chain: [default]
+  uut client { versions: [dtls12] default_cipher_suites: true }
+  flow handshake {
+    recv ClientHello { lacks_obsolete_key_exchange: true }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
 plzn tls "dtls12/server-does-not-select-finite-field-dhe" {
   syntax 1.0
   rfc 10015 section 3
   chain: [rsa_2048]
   uut server { versions: [dtls12] }
   xfail openssl "selects finite-field DHE because the shim enables automatic DH parameters"
-  xfail botan "still selects finite-field DHE in DTLS 1.2"
+  xfail botan "the shim adds all supported suites to the default cipher list"
   xfail gnutls "still selects finite-field DHE in DTLS 1.2"
   flow handshake {
     send ClientHello {
@@ -35,13 +50,26 @@ plzn tls "dtls12/server-does-not-select-finite-field-dhe" {
   xfail libressl "still selects finite-field DHE in DTLS 1.2"
 }
 
+plzn tls "dtls12/server-does-not-select-finite-field-dhe/default-cipher-suites" {
+  syntax 1.4
+  rfc 10015 section 3
+  chain: [rsa_2048]
+  uut server { versions: [dtls12] default_cipher_suites: true }
+  flow handshake {
+    send ClientHello {
+      cipher_suites: [DHE_RSA_WITH_AES_128_GCM_SHA256]
+    }
+  }
+  expect alert fatal/{handshake_failure,insufficient_security}
+}
+
 plzn tls "dtls12/server-does-not-select-rsa-key-transport" {
   syntax 1.0
   rfc 10015 section 4
   chain: [rsa_2048]
   uut server { versions: [dtls12] }
   xfail openssl "still selects RSA key transport in DTLS 1.2"
-  xfail botan "still selects RSA key transport in DTLS 1.2"
+  xfail botan "the shim adds all supported suites to the default cipher list"
   xfail gnutls "still selects RSA key transport in DTLS 1.2"
   xfail boringssl "still selects RSA key transport in DTLS 1.2"
   flow handshake {
@@ -51,6 +79,19 @@ plzn tls "dtls12/server-does-not-select-rsa-key-transport" {
   }
   expect alert fatal/{handshake_failure,insufficient_security}
   xfail libressl "still selects RSA key transport in DTLS 1.2"
+}
+
+plzn tls "dtls12/server-does-not-select-rsa-key-transport/default-cipher-suites" {
+  syntax 1.4
+  rfc 10015 section 4
+  chain: [rsa_2048]
+  uut server { versions: [dtls12] default_cipher_suites: true }
+  flow handshake {
+    send ClientHello {
+      cipher_suites: [RSA_WITH_AES_128_GCM_SHA256]
+    }
+  }
+  expect alert fatal/{handshake_failure,insufficient_security}
 }
 
 plzn tls "dtls12/client-does-not-offer-rc4" {

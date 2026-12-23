@@ -174,6 +174,9 @@ pub struct Credentials {
     pub key_file: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub trust_file: String,
+    /// Expected peer SPKIs, independent of X.509 trust anchors (RFC 7250).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub peer_spki_hex: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ocsp_file: String,
     /// Optional second certificate/key of a DIFFERENT key type (e.g. ECDSA alongside an RSA
@@ -570,7 +573,7 @@ impl MockField {
 }
 
 impl ShimConfig {
-    fn fixture_path(&mut self, name: &str) -> io::Result<String> {
+    fn fixture_directory(&mut self) -> io::Result<&std::path::Path> {
         if self.fixture_dir.is_none() {
             self.fixture_dir = Some(std::sync::Arc::new(
                 tempfile::Builder::new()
@@ -582,7 +585,34 @@ impl ShimConfig {
             .fixture_dir
             .as_ref()
             .expect("initialized fixture directory");
-        crate::fixtures::write(dir.path(), name).map(|path| path.to_string_lossy().into_owned())
+        Ok(dir.path())
+    }
+
+    fn fixture_path(&mut self, name: &str) -> io::Result<String> {
+        crate::fixtures::write(self.fixture_directory()?, name)
+            .map(|path| path.to_string_lossy().into_owned())
+    }
+
+    // Use the unmodified certificates from chain:, before any wire mutations.
+    // With several candidates the server selects one during the handshake.
+    fn server_trust_file(&mut self, chains: &[crate::ir::ChainFiles]) -> io::Result<String> {
+        match chains {
+            [] => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "verify_peer needs a resolved server certificate",
+            )),
+            [only] => Ok(only.cert_file.clone()),
+            _ => {
+                let mut pem = Vec::new();
+                for chain in chains {
+                    pem.extend(std::fs::read(&chain.cert_file)?);
+                    pem.push(b'\n');
+                }
+                let path = self.fixture_directory()?.join("server-trust.pem");
+                std::fs::write(&path, pem)?;
+                Ok(path.to_string_lossy().into_owned())
+            }
+        }
     }
 
     pub fn for_connection(&self, index: usize) -> Self {
@@ -595,6 +625,7 @@ impl ShimConfig {
                 own.shim_id = self.shim_id;
                 own.resume_count = self.resume_count;
                 own.expect = self.expect.clone();
+                own.key_material = self.key_material.clone();
                 own
             }
             None => self.clone(),
@@ -883,6 +914,9 @@ impl ShimConfig {
             cfg.verify.require_client_cert |= u.require_client_cert;
             cfg.verify.request_client_cert |= u.request_client_cert;
             cfg.verify.peer = u.verify_peer;
+            if !shim_is_server && u.verify_peer {
+                cfg.credentials.trust_file = cfg.server_trust_file(&program.shim_server_chains)?;
+            }
             cfg.alpn.advertise = u.alpn_advertise.clone();
             if let Some(a) = &u.alpn_select {
                 cfg.alpn.select = a.clone();
@@ -913,6 +947,27 @@ impl ShimConfig {
             cfg.raw_public_key = u.raw_public_key;
             cfg.server_certificate_types = u.server_certificate_types.clone();
             cfg.client_certificate_types = u.client_certificate_types.clone();
+            if program.peer_can_use_raw_key()
+                && (cfg.verify.peer
+                    || cfg.verify.require_client_cert
+                    || cfg.verify.request_client_cert
+                    || u.require_client_cert_on_renegotiation)
+            {
+                let peer_chains = if shim_is_server {
+                    &program.client_credentials
+                } else {
+                    &program.server_chains
+                };
+                for chain in peer_chains {
+                    let spki =
+                        crate::tls::crypto::certificate_spki_der(&chain.cert_der).map_err(|e| {
+                            io::Error::other(format!("extracting peer public key: {e}"))
+                        })?;
+                    cfg.credentials
+                        .peer_spki_hex
+                        .push(spki.iter().map(|b| format!("{b:02x}")).collect());
+                }
+            }
             cfg.min_key_update_interval_ms = u.min_key_update_interval_ms;
             cfg.uut = u
                 .knobs
@@ -1468,6 +1523,7 @@ impl Credentials {
         self.cert_file.is_empty()
             && self.key_file.is_empty()
             && self.trust_file.is_empty()
+            && self.peer_spki_hex.is_empty()
             && self.ocsp_file.is_empty()
     }
 }
@@ -3347,6 +3403,12 @@ mod external_shim_tests {
         second.expect.cipher = Some(0xc02c);
         second.runner.port = 1;
         base.connection_configs = vec![base.clone(), second];
+        base.key_material.push(KeyMaterialConfig {
+            connection: 1,
+            kind: "exporter".into(),
+            length: 32,
+            ..Default::default()
+        });
 
         let first = base.for_connection(0);
         assert_eq!(first.cipher_suites, vec![0xc02b]);
@@ -3357,6 +3419,7 @@ mod external_shim_tests {
         assert_eq!(later.runner.port, 4433);
         assert_eq!((later.shim_id, later.resume_count), (9, 1));
         assert_eq!(later.expect.cipher, Some(0xc02b));
+        assert_eq!(later.key_material[0].connection, 1);
         assert!(later.connection_configs.is_empty());
 
         let json = serde_json::to_value(&base).unwrap();

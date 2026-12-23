@@ -11,6 +11,7 @@ plzn tls "dtls12/replay-window" {
       resend_flight
       recv AppData { size: 1 }
     }
+    wait 20ms
   }
   expect ok
   # Each iteration sends a request and a byte-identical replay of it. The UUT
@@ -35,6 +36,7 @@ plzn tls "dtls12/replay-window-large-gaps" {
       resend_flight
       recv AppData { size: 1 }
     }
+    wait 20ms
   }
   expect ok
   assert app_data_records == 200
@@ -57,6 +59,7 @@ plzn tls "dtls12/replay-window-non-monotonic" {
       resend_flight
       recv AppData { size: 1 }
     }
+    wait 20ms
   }
   expect ok
   assert app_data_records == 128

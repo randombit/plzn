@@ -1,0 +1,182 @@
+# RFC 9147 4.5.2: "invalid records SHOULD be silently discarded, thus preserving
+# the association", and answering them with fatal alerts is NOT RECOMMENDED over
+# UDP, where anyone can forge a datagram. Each case hands the shim CLIENT one
+# stray datagram between its ClientHello and the ServerHello, while neither side
+# has keys, then completes the handshake and an application-data round trip. A
+# client that treats the stray as fatal lets one stale or spoofed datagram kill
+# the connection. dtls12_stray_records_to_client.plzn is the DTLS 1.2
+# counterpart, dtls13_stray_records_to_server.plzn the server one.
+
+plzn tls "dtls13/stray-record-to-client/epoch-1-app-data-before-server-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut client { versions: [dtls13] }
+  flow handshake until send ServerHello {
+    # A protected-looking DTLS 1.2 application-data record: what an earlier
+    # association on the same 5-tuple leaves in flight.
+    send raw "17 fefd 0001 000000000001 0010 00112233445566778899aabbccddeeff"
+    send ServerHello
+    send EncryptedExtensions
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-client/epoch-1-handshake-before-server-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut client { versions: [dtls13] }
+  flow handshake until send ServerHello {
+    # A DTLS 1.2 style handshake record from an epoch that has no keys.
+    send raw "16 fefd 0001 000000000001 0010 00112233445566778899aabbccddeeff"
+    send ServerHello
+    send EncryptedExtensions
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-client/unknown-content-type-before-server-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut client { versions: [dtls13] }
+  flow handshake until send ServerHello {
+    # Content type 99. RFC 9147 4.1: "the record MUST be rejected as if it had
+    # failed deprotection".
+    send raw "63 fefd 0000 ffffffffffff 0010 00112233445566778899aabbccddeeff"
+    send ServerHello
+    send EncryptedExtensions
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+  expect alert fatal/unexpected_message if boringssl
+  expect alert fatal/unexpected_message if openssl
+}
+
+plzn tls "dtls13/stray-record-to-client/record-version-tls-before-server-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut client { versions: [dtls13] }
+  flow handshake until send ServerHello {
+    # A TLS-looking version {3, 3} in a DTLS record header.
+    send raw "16 0303 0000 ffffffffffff 0010 00112233445566778899aabbccddeeff"
+    send ServerHello
+    send EncryptedExtensions
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-client/empty-handshake-record-before-server-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut client { versions: [dtls13] }
+  skip boringssl "makes no further progress in the handshake after an empty handshake record"
+  flow handshake until send ServerHello {
+    # A zero-length handshake record.
+    send raw "16 fefd 0000 ffffffffffff 0000"
+    send ServerHello
+    send EncryptedExtensions
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-client/ciphertext-without-keys-before-server-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut client { versions: [dtls13] }
+  flow handshake until send ServerHello {
+    # A unified-header record (16-bit sequence number, explicit length) that no
+    # key exists for yet.
+    send raw "2f 0102 0010 00112233445566778899aabbccddeeff"
+    send ServerHello
+    send EncryptedExtensions
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-client/truncated-record-before-server-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut client { versions: [dtls13] }
+  flow handshake until send ServerHello {
+    # A record header claiming 256 bytes in a datagram that carries two.
+    send raw "16 fefd 0000 ffffffffffff 0100 0102"
+    send ServerHello
+    send EncryptedExtensions
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-client/short-datagram-before-server-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut client { versions: [dtls13] }
+  flow handshake until send ServerHello {
+    # Three bytes: not even a record header.
+    send raw "16 fefd"
+    send ServerHello
+    send EncryptedExtensions
+    send Certificate
+    send CertificateVerify
+    send Finished
+    recv Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}

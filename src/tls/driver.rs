@@ -397,6 +397,14 @@ pub trait TlsEndpoint {
     fn key_updates_received(&self) -> Option<u32> {
         None
     }
+    /// Set by the latest handshake, including a server-initiated renegotiation.
+    fn certificate_requested(&self) -> Option<bool> {
+        None
+    }
+    /// Number of dummy ChangeCipherSpec records accepted during TLS 1.3.
+    fn compatibility_ccs_received(&self) -> Option<u32> {
+        None
+    }
     /// How many application-data records (content type 23) this endpoint
     /// received over the flow -- `assert app_data_records == N`. Every
     /// endpoint that reads records counts them; `None` means the assert cannot
@@ -628,6 +636,9 @@ impl TlsEndpoint for Tls12Client {
     fn captures(&self) -> Vec<(String, Vec<u8>)> {
         self.captures.clone()
     }
+    fn certificate_requested(&self) -> Option<bool> {
+        Some(self.certificate_requested)
+    }
     fn negotiated_resumed(&self) -> Option<bool> {
         Some(self.resumed)
     }
@@ -721,6 +732,9 @@ impl TlsEndpoint for Tls13Client {
     }
     fn key_updates_received(&self) -> Option<u32> {
         Some(self.key_updates_seen)
+    }
+    fn compatibility_ccs_received(&self) -> Option<u32> {
+        Some(self.records.compatibility_ccs_received())
     }
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
@@ -1298,8 +1312,8 @@ pub fn make_endpoint(
         }
         (TlsVersion::Tls13, Subject::Client) => {
             let cfg = crate::tls::server13::Tls13ServerConfig {
-                cert_der: cert_der.expect("server mode requires cert_der"),
-                private_key_der: private_key_der.expect("server mode requires private_key_der"),
+                cert_der,
+                private_key_der,
                 chains: server_chains,
                 extra_chain_der,
                 seed,

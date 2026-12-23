@@ -662,18 +662,28 @@ impl DtlsServer {
             Ok(Some(_)) => Read::Silence,
             Ok(None) => Read::Eof,
             Err(e) if is_timeout_error(&e) => return Err(TlsError::Timeout),
-            Err(_) => Read::Silence,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Read::Silence
+            }
+            Err(e) => return Err(TlsError::Record(crate::tls::record::RecordError::Io(e))),
         })
     }
 
-    /// What a datagram carries, for `wait`: the record types and any alerts.
-    fn summarize_datagram(&self, dg: &[u8]) -> Result<DatagramSummary, TlsError> {
+    /// A probe consumes the datagram instead of queuing it. Include its
+    /// records in the trace even if the post-flow drain ignores the reply.
+    fn summarize_datagram(&mut self, dg: &[u8]) -> Result<DatagramSummary, TlsError> {
         let mut off = 0;
         let mut types = Vec::new();
         let mut alerts = Vec::new();
         while off < dg.len() {
             let (hdr, body, consumed) = parse_record(&dg[off..])
                 .map_err(|e| TlsError::Dtls(format!("bad record: {:?}", e)))?;
+            self.note_received_record(&hdr);
             types.push(hdr.content_type);
             if hdr.content_type == crate::tls::codec::CONTENT_TYPE_ALERT {
                 if let Some(a) = self.decode_alert(hdr.epoch, hdr.sequence_number, body) {
@@ -2567,6 +2577,20 @@ impl TlsEndpoint for DtlsServer {
     fn negotiated_cipher_suite(&self) -> u16 {
         self.negotiated_suite
     }
+    fn wait(&mut self, millis: u64) -> Result<(), TlsError> {
+        // expect_retransmit deliberately queues a flight it already observed.
+        // An unread application reply, however, always breaks silence.
+        if self
+            .pending_records
+            .iter()
+            .any(|(ct, ..)| *ct == crate::tls::codec::CONTENT_TYPE_APP_DATA)
+        {
+            return Err(TlsError::Dtls(
+                "expected silence with unread DTLS application data".into(),
+            ));
+        }
+        self.probe(millis)
+    }
     fn probe(&mut self, millis: u64) -> Result<(), TlsError> {
         // `wait`: after (e.g.) a partial flight, the client must stay silent.
         // Anything but silence is reported: an alert as the alert (so a pinned
@@ -2590,13 +2614,10 @@ impl TlsEndpoint for DtlsServer {
                 }
                 Read::Data(dg) => {
                     let (types, alerts) = self.summarize_datagram(&dg)?;
-                    let only_alerts = types
-                        .iter()
-                        .all(|t| *t == crate::tls::codec::CONTENT_TYPE_ALERT);
-                    if only_alerts && !alerts.is_empty() {
-                        if let Some(&(level, description)) = alerts.iter().find(|a| **a != (1, 0)) {
-                            return Err(TlsError::Alert { level, description });
-                        }
+                    if let Some(&(level, description)) = alerts.iter().find(|a| **a != (1, 0)) {
+                        return Err(TlsError::Alert { level, description });
+                    }
+                    if !alerts.is_empty() && types.len() == alerts.len() {
                         continue; // close_notify warning(s): a clean close in progress
                     }
                     return Err(TlsError::Record(

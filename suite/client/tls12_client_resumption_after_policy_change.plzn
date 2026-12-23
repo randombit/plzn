@@ -67,7 +67,8 @@ plzn tls "client/tls12-stored-tls13-session-does-not-break-tls12" {
   }
 
   session initial [version: tls13] {
-    flow handshake {
+    flow handshake after recv Finished {
+      send NewSessionTicket
       send AppData
       recv AppData
       close alert warning/close_notify

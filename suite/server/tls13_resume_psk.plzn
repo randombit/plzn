@@ -25,6 +25,7 @@ plzn tls "server/tls13-resume-psk" {
       send AppData
       recv AppData
     }
+    assert resumed == true
     expect ok
   }
 }

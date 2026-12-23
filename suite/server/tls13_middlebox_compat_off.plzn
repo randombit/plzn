@@ -1,5 +1,5 @@
 plzn tls "server/tls13-middlebox-compat-off" {
-  syntax 1.0
+  syntax 1.4
   rfc 8446 section D.4
   chain: [default]
   uut server {
@@ -11,11 +11,12 @@ plzn tls "server/tls13-middlebox-compat-off" {
     recv AppData
     close
   }
+  assert compatibility_ccs == 0
   expect ok
 }
 
 plzn tls "server/tls13-middlebox-compat-off-still-accepts-peer-ccs" {
-  syntax 1.0
+  syntax 1.4
   rfc 8446 section D.4
   chain: [default]
   uut server {
@@ -34,5 +35,23 @@ plzn tls "server/tls13-middlebox-compat-off-still-accepts-peer-ccs" {
     recv AppData
     close alert warning/close_notify
   }
+  assert compatibility_ccs == 0
+  expect ok
+}
+
+plzn tls "server/tls13-middlebox-compat-on" {
+  syntax 1.4
+  rfc 8446 section D.4
+  chain: [default]
+  uut server {
+    versions: [tls13]
+    middlebox_compat: true
+  }
+  flow handshake {
+    send AppData
+    recv AppData
+    close
+  }
+  assert compatibility_ccs == 1
   expect ok
 }

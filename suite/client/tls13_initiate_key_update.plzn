@@ -1,0 +1,16 @@
+plzn tls "client/tls13-initiate-key-update" {
+  syntax 1.3
+  rfc 8446 section 4.6.3
+  chain: [default]
+  uut client {
+    versions: [tls13]
+    key_update: true
+  }
+  flow handshake {
+    send AppData
+    recv KeyUpdate { request_update: update_not_requested }
+    recv AppData
+  }
+  assert key_updates == 1
+  expect ok
+}

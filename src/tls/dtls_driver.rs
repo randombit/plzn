@@ -3232,8 +3232,15 @@ impl TlsEndpoint for DtlsClient {
                     result = Err(TlsError::Timeout);
                     break;
                 }
-                // The read timed out: nothing more came in the time allowed
-                Err(_) => break,
+                Err(e) => {
+                    if !matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) {
+                        result = Err(TlsError::Record(crate::tls::record::RecordError::Io(e)));
+                    }
+                    break;
+                }
             }
         }
         let _ = self
@@ -3255,8 +3262,7 @@ impl TlsEndpoint for DtlsClient {
             .map_err(|e| TlsError::Dtls(format!("set read timeout: {}", e)))?;
         // Read immediately-available datagrams until an alert appears or the peer
         // falls silent (a benign record, e.g. a retransmitted Finished, may
-        // precede the alert). EOF / timeout / read hiccup ends the loop as
-        // silence.
+        // precede the alert). Only a read deadline means silence.
         let mut result = Ok(());
         loop {
             match self.recv_datagram_traced() {
@@ -3284,7 +3290,15 @@ impl TlsEndpoint for DtlsClient {
                     result = Err(TlsError::Timeout);
                     break;
                 }
-                Err(_) => break,
+                Err(e) => {
+                    if !matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) {
+                        result = Err(TlsError::Record(crate::tls::record::RecordError::Io(e)));
+                    }
+                    break;
+                }
             }
         }
         let _ = self

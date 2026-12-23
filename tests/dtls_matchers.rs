@@ -330,6 +330,38 @@ plzn tls "dtls-matchers/retransmit-after-app-data" {
 }
 
 #[test]
+fn post_flow_drain_counts_unread_replies() {
+    if ShimKind::Botan.binary_path().is_none() {
+        return;
+    }
+    // The second datagram is only read by the automatic drain. Exercise
+    // both roles, including the server that buffers its writes until flush.
+    for role in ["client", "server"] {
+        let src = format!(
+            r#"
+plzn tls "dtls-matchers/unread-reply" {{
+  syntax 1.0
+  chain: [ecdsa_p256]
+  uut {role} {{ versions: [dtls12] }}
+  flow handshake {{
+    send AppData
+    recv AppData
+    send AppData
+  }}
+  assert app_data_records == 1
+  expect ok
+}}
+"#
+        );
+        let out = run_case("unread-reply", &src);
+        assert!(
+            out.contains("[FAIL]") && out.contains("app_data_records == 2"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
 fn expect_silence_sees_what_no_step_has_read() {
     if ShimKind::Botan.binary_path().is_none() {
         eprintln!("SKIP: botan shim not built");

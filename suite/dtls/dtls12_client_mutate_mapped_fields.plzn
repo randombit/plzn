@@ -26,4 +26,5 @@ plzn tls "dtls12/client-mutate-certificate-list" {
     send Certificate @ xor[handshake.certificate_list, 8] = 0x01
   }
   expect alert fatal/{bad_certificate, decode_error}
+  expect alert fatal/decode_error if botan
 }

@@ -94,10 +94,10 @@ plzn tls "server/tls12-record-size-limit/resumption-removes-limit" {
 }
 
 plzn tls "server/tls13-record-size-limit/resumption-changes-limit" {
-  syntax 1.0
+  syntax 1.3
   rfc 8449 section 4
   chain: [default]
-  uut server { versions: [tls13], session_tickets: 1 }
+  uut server { versions: [tls13], session_tickets: 1, cipher_suites: [AES_128_GCM_SHA256] }
   skip boringssl "does not implement record_size_limit"
   skip go "does not implement record_size_limit"
   skip openssl "does not implement record_size_limit"
@@ -128,18 +128,18 @@ plzn tls "server/tls13-record-size-limit/resumption-changes-limit" {
       send Finished
       recv NewSessionTicket
       send AppData { size: 744 }
-      recv AppData { size: 512 }
-      recv AppData { size: 232 }
+      recv AppData { size: 512, record_length: 529 }
+      recv AppData { size: 232, record_length: 249 }
     }
     expect ok
   }
 }
 
 plzn tls "server/tls13-record-size-limit/resumption-removes-limit" {
-  syntax 1.0
+  syntax 1.3
   rfc 8449 section 4
   chain: [default]
-  uut server { versions: [tls13], session_tickets: 1 }
+  uut server { versions: [tls13], session_tickets: 1, cipher_suites: [AES_128_GCM_SHA256] }
   skip boringssl "does not implement record_size_limit"
   skip go "does not implement record_size_limit"
   skip openssl "does not implement record_size_limit"
@@ -169,8 +169,8 @@ plzn tls "server/tls13-record-size-limit/resumption-removes-limit" {
       recv Finished
       send Finished
       recv NewSessionTicket
-      send AppData { size: 125 }
-      recv AppData { size: 125 }
+      send AppData { size: 744 }
+      recv AppData { size: 744, record_length: 761 }
     }
     expect ok
   }
