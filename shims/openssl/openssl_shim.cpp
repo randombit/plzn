@@ -449,14 +449,23 @@ const char* iana_sigalg_to_name(uint16_t id) {
          return "rsa_pss_pss_sha384";
       case 0x080B:
          return "rsa_pss_pss_sha512";
+      case 0x081A:
+         return "ecdsa_brainpoolP256r1tls13_sha256";
+      case 0x081B:
+         return "ecdsa_brainpoolP384r1tls13_sha384";
+      case 0x081C:
+         return "ecdsa_brainpoolP512r1tls13_sha512";
       case 0x0904:
          return "mldsa44";
       case 0x0905:
          return "mldsa65";
       case 0x0906:
          return "mldsa87";
-      default:
-         throw std::runtime_error("unsupported sigalg code 0x" + std::to_string(id));
+      default: {
+         char buf[8];
+         std::snprintf(buf, sizeof(buf), "0x%04x", id);
+         throw std::runtime_error(std::string("unsupported sigalg code ") + buf);
+      }
    }
 }
 
@@ -2263,6 +2272,17 @@ void run_connection(const ShimConfig& cfg, SSL_CTX* ctx, uint32_t connection_ind
             SSL_free(ssl);
             throw std::runtime_error("SSL_export_keying_material failed: " + openssl_errors());
          }
+      } else if(request.kind == "exporter_unavailable") {
+         // `recv Exporter { unavailable: true }`: one byte back, 1 when the
+         // library refused to export and 0 when it exported.
+         const unsigned char* context = request.context
+            ? reinterpret_cast<const unsigned char*>(request.context->data()) : nullptr;
+         const size_t context_len = request.context ? request.context->size() : 0;
+         const bool exported = SSL_export_keying_material(
+            ssl, out.data(), out.size(), request.label.data(), request.label.size(),
+            context, context_len, request.context.has_value()) == 1;
+         ERR_clear_error();
+         out.assign(1, exported ? 0x00 : 0x01);
       } else if(request.kind == "tls_unique" || request.kind == "tls_unique_unavailable") {
          const bool available = !(SSL_session_reused(ssl) == 1 && SSL_get_extms_support(ssl) != 1);
          if(request.kind == "tls_unique_unavailable") {
@@ -2436,7 +2456,8 @@ int main(int argc, char* argv[]) {
    for(int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"openssl"})" << std::endl;
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"openssl","features":["connection_configs","exporter_unavailable"]})"
+                   << std::endl;
          return 0;
       } else if(a == "-config" && i + 1 < argc) {
          config_path = argv[++i];
@@ -2475,7 +2496,22 @@ int main(int argc, char* argv[]) {
       configure_ctx(ctx, cfg);
       for(uint32_t i = 0; i <= cfg.resume_count; ++i) {
          const auto connection_cfg = cfg.for_connection(i);
-         run_connection(connection_cfg, ctx, i);
+         // A connection with a configuration of its own (a session's `uut`
+         // block) gets a context built from it. What must outlive a context
+         // does: tickets are sealed by ticket_key_cb under the shim's own
+         // key, and a client's session is held in g_client_session.
+         SSL_CTX* connection_ctx = ctx;
+         if(i < cfg.connection_configs.size()) {
+            connection_ctx = SSL_CTX_new(method);
+            if(connection_ctx == nullptr) {
+               throw std::runtime_error("SSL_CTX_new failed: " + openssl_errors());
+            }
+            configure_ctx(connection_ctx, connection_cfg);
+         }
+         run_connection(connection_cfg, connection_ctx, i);
+         if(connection_ctx != ctx) {
+            SSL_CTX_free(connection_ctx);
+         }
          if(!g_fail_reason.empty()) {
             break;
          }

@@ -27,3 +27,38 @@ plzn tls "dtls12/client-reneg-client-hello-lost" {
   }
   expect ok
 }
+
+# The same loss in a renegotiation the client starts on its own. Its
+# ClientHello is already protected under epoch 1, and the retransmission must
+# not put a ChangeCipherSpec in front of it on the grounds that the cached
+# record has a non-zero epoch.
+plzn tls "dtls12/client-initiated-reneg-client-hello-lost" {
+  syntax 1.0
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [dtls12]
+    initial_timeout_ms: 1
+    renegotiate_after_handshake: true
+  }
+  flow handshake after send Finished {
+    send AppData
+    recv AppData
+    discard_flight
+    advance_clock 1ms
+    expect_retransmit no_ccs
+    recv ClientHello { has_ext: renegotiation_info }
+    send ServerHello
+    send Certificate
+    send ServerKeyExchange
+    send ServerHelloDone
+    recv ClientKeyExchange
+    recv ChangeCipherSpec
+    recv Finished
+    send ChangeCipherSpec
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

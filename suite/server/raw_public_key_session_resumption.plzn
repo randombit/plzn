@@ -1,0 +1,83 @@
+# A session whose client authenticated with a raw public key resumes while the
+# server still accepts raw public keys from clients.
+plzn tls "server/tls12-raw-public-key-session-resumes" {
+  syntax 1.0
+  rfc 7250 section 4.1
+  chain: [default]
+  client_chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    require_client_cert: true
+    client_certificate_types: [raw_public_key]
+  }
+  peer { capabilities: [offer_rpk, session_ticket] }
+
+  session initial {
+    flow handshake {
+      send ClientHello {
+        -ext server_certificate_type
+        +ext client_certificate_type = [raw_public_key]
+      }
+      recv ServerHello { ext client_certificate_type == raw_public_key }
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    flow handshake {
+      send ClientHello {
+        -ext server_certificate_type
+        +ext client_certificate_type = [raw_public_key]
+      }
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == true
+  }
+}
+
+plzn tls "server/tls13-raw-public-key-session-resumes" {
+  syntax 1.0
+  rfc 7250 section 4.1
+  chain: [default]
+  client_chain: [ecdsa_p256]
+  uut server {
+    versions: [tls13]
+    require_client_cert: true
+    client_certificate_types: [raw_public_key]
+  }
+  peer { capabilities: [offer_rpk] }
+
+  session initial {
+    flow handshake {
+      send ClientHello {
+        -ext server_certificate_type
+        +ext client_certificate_type = [raw_public_key]
+      }
+      recv EncryptedExtensions { ext client_certificate_type == raw_public_key }
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    flow handshake {
+      send ClientHello {
+        -ext server_certificate_type
+        +ext client_certificate_type = [raw_public_key]
+      }
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == true
+  }
+}

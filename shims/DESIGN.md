@@ -76,7 +76,8 @@ The shim must exit successfully and write exactly one JSON object to stdout:
   "protocol": "plzn-shim",
   "protocol_version": 1,
   "name": "mytls",
-  "expectations": "mytls-expectations.json"
+  "expectations": "mytls-expectations.json",
+  "features": ["connection_configs"]
 }
 ```
 
@@ -85,6 +86,15 @@ if`, `skip`, and `xfail` annotations. It may contain ASCII letters, digits,
 periods, dashes, and underscores. `expectations` is optional; a relative path
 is resolved against the shim executable's directory. Protocol mismatches,
 malformed output, and a named but unreadable sidecar are setup errors.
+
+`features` is optional and lists the optional parts of this protocol the shim
+implements. plzn skips a test that needs a part the shim does not list:
+
+- `connection_configs`, described with that field below.
+- `uut.NAME`: the knob `NAME` of the `uut` object, described below.
+- `exporter_unavailable`: the `key_material` kind of that name. The shim asks
+  its library for the exported keying material the request describes and
+  writes one byte: 1 when the library refused, 0 when it exported.
 
 The expectation sidecar lets the project owning the shim carry its local
 compatibility policy without patching plzn's shared suite:
@@ -175,7 +185,9 @@ closes), `shim_shuts_down` (shim closes immediately after handshake).
 from the live library connection and write it before entering that loop. Each
 request carries a zero-based connection index so resumed sessions can be
 checked independently. The runner derives the same value from its own key
-schedule and compares the raw application bytes.
+schedule and compares the raw application bytes. The kinds are `exporter`,
+`tls_unique`, `tls_unique_unavailable` (one byte, 1, when the library offers
+no binding) and, for a shim that lists the feature, `exporter_unavailable`.
 
 ## Config file format
 
@@ -222,6 +234,36 @@ For a multi-session shim-client run, `connection_versions` gives the exact wire
 version for each successive connection. The shim must retain its process-wide
 session cache while pinning each client connection to the corresponding entry;
 this is what makes TLS/DTLS cross-version resumption tests deterministic.
+
+`uut` is an object of policy knobs that few libraries have. Each entry is a
+number, a boolean, or the string `"none"`, and the runner sends an entry only
+to a shim that lists the feature `uut.NAME`; any other shim skips the test. A
+knob one library has thus needs no line in the shims of the others, which is
+what the older top-level fields (`records_per_traffic_key`,
+`max_handshake_message_size`, ...) cost. The knobs so far:
+
+| entry | value | meaning |
+|---|---|---|
+| `max_useless_records` | count or `"none"` | records in a row that do nothing for the connection before the peer is cut off |
+| `session_ticket_lifetime` | seconds | the policy's ticket lifetime; 0 = no expiry |
+| `status_request` | boolean | whether a client offers, and a server answers, the status_request extension |
+| `psk_identity_hint` | `"none"` | a PSK server gives no identity hint |
+| `dtls_max_retransmissions` | `"none"` | no bound on timer retransmissions (a count goes in `dtls.max_retransmissions`) |
+| `verify_prefs` | `"none"` | no signature scheme is acceptable (a list goes in `verify_prefs`) |
+| `write_after_peer_close` | count | TLS 1.3: after the peer's close_notify keep the write side open, write this many one-byte application records, then close |
+| `use_ecc_point_compression` | boolean | TLS 1.2: prefer compressed EC points |
+| `minimum_record_size` | count | TLS 1.3: pad each protected record until content, content type and padding come to this many bytes |
+
+`connection_configs` is sent when a session of the test has a `uut` block of
+its own, and only to a shim that lists the `connection_configs` feature. It
+holds one complete configuration object per connection, in order. The shim
+builds each connection from the matching entry and keeps its process, and with
+it every session and ticket it holds, across them: the test is about what the
+library does with a stored session once its policy has changed. The runner
+endpoint, `shim_id`, `resume_count`, `expectations` and the two
+`connection_*` lists of the top-level object apply to the whole run.
+`ShimConfig::for_connection` in `common/plzn_shim.h` returns the configuration
+to use for a connection.
 
 `connection_early_data` optionally supplies one `{ "send": N, "expect": N,
 "accepted": true|false|null }` object per connection. It overrides the

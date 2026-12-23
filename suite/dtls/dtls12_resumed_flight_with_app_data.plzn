@@ -25,3 +25,95 @@ plzn tls "dtls12/resumed-final-flight-and-app-data-in-one-receive" {
     expect ok
   }
 }
+
+# A resuming client that writes as soon as it has finished can have its final
+# flight reordered in the network. Here the server sees Finished, application
+# data, ChangeCipherSpec, application data.
+#
+# A server has two ways to deal with records that are ahead of their
+# ChangeCipherSpec (RFC 6347 4.1, 4.2.4): discard them, or keep them until it
+# has the keys. This is the server that discards. The Finished is gone, so it
+# cannot complete; the application data after the ChangeCipherSpec arrives
+# before any Finished and must be neither fatal nor delivered. Its timer then
+# retransmits its flight, the client answers with its ChangeCipherSpec and
+# Finished again, and only what the client writes after that is delivered.
+plzn tls "dtls12/resumed-final-flight-reordered-around-app-data" {
+  syntax 1.2
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+  }
+  skip openssl "keeps the records that are ahead of the ChangeCipherSpec; see dtls12/resumed-final-flight-reordered-around-app-data-kept"
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close alert warning/close_notify
+    }
+    expect ok
+  }
+
+  session resumed [resumes: initial] {
+    flow handshake after recv Finished {
+      send ChangeCipherSpec
+      send Finished
+      hold_flight
+      release_flight [1]
+      send AppData
+      release_flight
+      send AppData
+      expect silence
+      advance_clock 1 s
+      expect_retransmit
+      retransmit_flight
+      send AppData
+      recv AppData
+    }
+    assert app_data_records == 1
+    expect ok
+  }
+}
+
+# The server that keeps them: it has the Finished when the ChangeCipherSpec
+# arrives and completes the handshake there, with no retransmission from
+# either side. No timer can have helped, since the clock does not move. The
+# two early writes ask for no reply, and which of them such a server goes on
+# to deliver is not asserted.
+plzn tls "dtls12/resumed-final-flight-reordered-around-app-data-kept" {
+  syntax 1.0
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+  }
+  skip botan "discards the records that are ahead of the ChangeCipherSpec; see dtls12/resumed-final-flight-reordered-around-app-data"
+  skip boringssl "discards the records that are ahead of the ChangeCipherSpec; see dtls12/resumed-final-flight-reordered-around-app-data"
+  skip libressl "discards the records that are ahead of the ChangeCipherSpec; see dtls12/resumed-final-flight-reordered-around-app-data"
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close alert warning/close_notify
+    }
+    expect ok
+  }
+
+  session resumed [resumes: initial] {
+    flow handshake after recv Finished {
+      send ChangeCipherSpec
+      send Finished
+      hold_flight
+      release_flight [1]
+      send AppData { reply: none }
+      release_flight
+      send AppData { reply: none }
+      send AppData
+      recv AppData
+    }
+    assert app_data_records == 1
+    expect ok
+  }
+}

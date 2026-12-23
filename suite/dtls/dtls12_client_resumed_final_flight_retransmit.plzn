@@ -1,0 +1,38 @@
+# In an abbreviated handshake the client sends the last flight, so it is the
+# client that has no timer of its own once it has finished and must answer a
+# retransmission of the server's flight with its ChangeCipherSpec and Finished
+# (RFC 6347 4.2.4). Here that flight is lost, the server's timer fires, and
+# the handshake completes on the client's replay. The server side is
+# dtls12/resumed-final-flight-retransmits-after-activation.
+plzn tls "dtls12/client-resumed-final-flight-retransmits-after-activation" {
+  syntax 1.0
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [dtls12]
+  }
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close alert warning/close_notify
+    }
+    expect ok
+  }
+
+  session resumed [resumes: initial] {
+    flow handshake after send Finished {
+      discard_flight
+      expect no_timeout
+      retransmit_flight
+      expect_retransmit
+      recv ChangeCipherSpec
+      recv Finished
+      send AppData
+      recv AppData
+    }
+    expect ok
+  }
+  skip libressl "its DTLS client fails every abbreviated handshake with an internal error (transcript never freed); see dtls12/client-resume-ticket"
+}

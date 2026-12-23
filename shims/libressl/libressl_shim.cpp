@@ -1137,6 +1137,12 @@ void configure_ctx(SSL_CTX* ctx, const ShimConfig& cfg) {
       }
    }
    SSL_CTX_set_verify(ctx, verify_mode, nullptr);
+   if(cfg.is_server()) {
+      // LibreSSL refuses to resume on a server that verifies client
+      // certificates unless a session id context is set.
+      static const unsigned char sid_ctx[] = "plzn";
+      SSL_CTX_set_session_id_context(ctx, sid_ctx, sizeof(sid_ctx) - 1);
+   }
 
    if(!cfg.srtp_profiles.empty()) {
       std::string profiles;

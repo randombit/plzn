@@ -336,6 +336,17 @@ impl Tls12Server {
         use HandshakeStep as HS;
         use MessageKind as MK;
         self.ensure_init();
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Tls,
+            crate::tls::record::TlsVersion::Tls12,
+            false,
+            *step,
+        ) {
+            return Err(TlsError::Internal(
+                "unsupported handshake step for TLS 1.2 server",
+            ));
+        }
         match step {
             HS::Recv(MK::ClientHello) => {
                 // A ClientHello after a completed handshake is a client-initiated
@@ -527,8 +538,10 @@ impl Tls12Server {
     }
 
     fn recv_client_hello(&mut self) -> Result<(), TlsError> {
+        self.records.take_handshake_record_versions();
         let ch_body = self.read_handshake(HS_CLIENT_HELLO)?;
-        let ch = decode_client_hello_body(&ch_body)?;
+        let mut ch = decode_client_hello_body(&ch_body)?;
+        ch.record_versions = self.records.take_handshake_record_versions();
         // Enforce any `recv ClientHello { field: ... }` matchers
         // against what the UUT client actually sent.
         for matcher in &self.cfg.recv_matchers {
@@ -1948,6 +1961,9 @@ impl TlsEndpoint for Tls12Server {
     }
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
+    }
+    fn take_app_data_record_lengths(&mut self) -> Option<Vec<usize>> {
+        Some(self.records.take_app_data_record_lengths())
     }
     fn configure_message(&mut self, config: &crate::ir::MessageConfig) -> Result<(), TlsError> {
         config.apply(

@@ -36,7 +36,7 @@ impl LowerError {
 /// formatting stable and deterministic.
 type Binding = Vec<(String, i64)>;
 
-type ExporterParams = (Vec<u8>, Option<Vec<u8>>, usize);
+type ExporterParams = (Vec<u8>, Option<Vec<u8>>, usize, bool);
 
 fn lookup_binding(b: &[(String, i64)], name: &str) -> Option<i64> {
     b.iter()
@@ -410,7 +410,7 @@ fn lower_sessions(test: &Test) -> Result<Vec<Program>, Vec<LowerError>> {
                     continue;
                 }
             }
-            let mut session_uut = test.uut.clone();
+            let mut session_uut = sess.uut.clone().or_else(|| test.uut.clone());
             if let Some(wanted) = &sess.version {
                 let Some(uut) = session_uut.as_mut() else {
                     errors.push(LowerError {
@@ -428,7 +428,7 @@ fn lower_sessions(test: &Test) -> Result<Vec<Program>, Vec<LowerError>> {
                     errors.push(LowerError {
                         span: wanted.span,
                         message: format!(
-                            "session version `{}` is not enabled by the test's `uut.versions`",
+                            "session version `{}` is not enabled by the `uut.versions` this session runs with",
                             wanted.name
                         ),
                     });
@@ -461,6 +461,7 @@ fn lower_sessions(test: &Test) -> Result<Vec<Program>, Vec<LowerError>> {
                     }
                     p.resumes = sess.resumes.as_ref().map(|r| r.name.clone());
                     p.force_resumption = sess.force_resume;
+                    p.session_uut = sess.uut.is_some();
                     p.advertise_psk_modes |= resumed_targets.contains(&sess.name.name);
                     programs.push(p);
                 }
@@ -1529,6 +1530,22 @@ fn lower_with_binding(
                         errors.push(error);
                         continue;
                     }
+                    // `message_seq` numbers one ClientHello. In a preset flow
+                    // an override goes to every ClientHello of the handshake.
+                    if let (false, MessageKind::ClientHello, Some(o)) = (
+                        is_anchored,
+                        kind,
+                        overrides.iter().find(|o| o.field.name == "message_seq"),
+                    ) {
+                        errors.push(LowerError {
+                            span: o.span,
+                            message: "`ClientHello.message_seq` numbers one ClientHello: it needs \
+                                      a flow of explicit steps (`flow { ... }` or an anchored \
+                                      `flow handshake after ...`)"
+                                .into(),
+                        });
+                        continue;
+                    }
                     if let Err(message) =
                         send_overrides_supported_on(subject, version, protocol, list_kind)
                     {
@@ -1798,13 +1815,38 @@ fn lower_with_binding(
                 if msg_name == "AppData" {
                     // T1: `recv AppData { size: N }` -- the record's plaintext length.
                     let mut size: Option<usize> = None;
+                    let mut record_length: Option<usize> = None;
                     let mut bad = false;
                     for m in matchers {
+                        // `record_length: N` -- the length field of the one
+                        // record the step reads. The DTLS drivers do not keep it.
+                        if m.field.name == "record_length" {
+                            match extract_int(&m.value, binding, m.span) {
+                                Ok(n)
+                                    if protocol == ir::Protocol::Tls
+                                        && (0..=65535).contains(&n) =>
+                                {
+                                    record_length = Some(n as usize)
+                                }
+                                Ok(_) | Err(_) => {
+                                    errors.push(LowerError {
+                                        span: m.span,
+                                        message: if protocol == ir::Protocol::Tls {
+                                            "`record_length` takes a length of 0 to 65535".into()
+                                        } else {
+                                            "the `record_length` matcher needs a TLS test".into()
+                                        },
+                                    });
+                                    bad = true;
+                                }
+                            }
+                            continue;
+                        }
                         if m.field.name != "size" {
                             errors.push(LowerError {
                                 span: m.field.span,
                                 message: format!(
-                                    "AppData takes only a `size` matcher, not `{}`",
+                                    "AppData takes only `size` and `record_length` matchers, not `{}`",
                                     m.field.name
                                 ),
                             });
@@ -1832,17 +1874,24 @@ fn lower_with_binding(
                     if bad {
                         continue;
                     }
-                    steps.push(Step::RecvAppData { size, span: *span });
+                    steps.push(Step::RecvAppData {
+                        size,
+                        record_length,
+                        span: *span,
+                    });
                     continue;
                 }
                 if msg_name == "Exporter" {
                     match lower_exporter(matchers, binding, *span) {
-                        Ok((label, context, length)) => steps.push(Step::RecvExporter {
-                            label,
-                            context,
-                            length,
-                            span: *span,
-                        }),
+                        Ok((label, context, length, unavailable)) => {
+                            steps.push(Step::RecvExporter {
+                                label,
+                                context,
+                                length,
+                                unavailable,
+                                span: *span,
+                            })
+                        }
                         Err(e) => errors.push(e),
                     }
                     continue;
@@ -1950,6 +1999,7 @@ fn lower_with_binding(
                             | MessageKind::ServerKeyExchange
                             | MessageKind::CertificateRequest
                             | MessageKind::CertificateStatus
+                            | MessageKind::HelloRequest
                     )
                 {
                     errors.push(LowerError {
@@ -1957,8 +2007,9 @@ fn lower_with_binding(
                         message: format!(
                             "`recv {} {{ ... }}` matchers are not applied by the DTLS 1.2 drivers; \
                              DTLS 1.2 supports matchers on ServerHello, HelloVerifyRequest, \
-                             Certificate, ServerKeyExchange, CertificateRequest and \
-                             CertificateStatus (uut server) and ClientHello (uut client)",
+                             Certificate, ServerKeyExchange, CertificateRequest, \
+                             CertificateStatus and HelloRequest (uut server) and ClientHello \
+                             (uut client)",
                             msg_name
                         ),
                     });
@@ -2013,6 +2064,18 @@ fn lower_with_binding(
                 let sequence_matcher = fields
                     .iter()
                     .find(|f| matches!(f.field.as_str(), "message_seq" | "record_seq"));
+                // On a ClientHello `message_seq` is an override: the number
+                // plzn's own client sends it with.
+                if let (MessageKind::ClientHello, Some(f)) = (kind, sequence_matcher) {
+                    errors.push(LowerError {
+                        span: f.span,
+                        message: "`ClientHello.message_seq` is an override for `send \
+                                  ClientHello`; plzn's DTLS server does not keep track of how \
+                                  a ClientHello arrived"
+                            .into(),
+                    });
+                    continue;
+                }
                 if let (false, Some(f)) = (tracks_sequences, sequence_matcher) {
                     errors.push(LowerError {
                         span: *span,
@@ -2022,6 +2085,35 @@ fn lower_with_binding(
                         ),
                     });
                     continue;
+                }
+                // `record_version` on a ClientHello reads TLS record headers; a
+                // DTLS record's version field is another thing.
+                if protocol != ir::Protocol::Tls
+                    && fields.iter().any(|f| f.field == "record_version")
+                {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "the `record_version` matcher needs a TLS test with `uut client`"
+                            .into(),
+                    });
+                    continue;
+                }
+                // `adopt` says what plzn's DTLS 1.2 client does with a
+                // HelloVerifyRequest, so it has the same home.
+                if let Some(f) = fields.iter().find(|f| f.field == "adopt") {
+                    let valid =
+                        matches!(&f.value, ir::FieldValue::Ident(v) if v == "true" || v == "false");
+                    if !tracks_sequences || !valid {
+                        errors.push(LowerError {
+                            span: *span,
+                            message: if valid {
+                                "`adopt` needs a DTLS 1.2 test with `uut server`".into()
+                            } else {
+                                "`adopt` takes `true` or `false`".into()
+                            },
+                        });
+                        continue;
+                    }
                 }
                 // T2: `ext NAME == value` body matchers, applied by the hello
                 // receivers (ServerHello / HelloRetryRequest / EncryptedExtensions
@@ -2617,6 +2709,82 @@ fn lower_with_binding(
     // so today this always resolves to "localhost".)
     let server_name = "localhost".to_string();
 
+    // Each driver runs a fixed set of steps. A step outside it would lint and
+    // then fail at run time as unsupported.
+    {
+        let plzn_is_client = subject == Subject::Server;
+        let dtls12 = protocol == ir::Protocol::Dtls && version != TlsVersion::Tls13;
+        let driver = ir::driver_name(protocol, version, plzn_is_client);
+        for step in &steps {
+            match step {
+                Step::HandshakeSteps {
+                    steps: handshake,
+                    span,
+                    ..
+                } => {
+                    for h in handshake {
+                        if !ir::driver_runs(protocol, version, plzn_is_client, *h) {
+                            errors.push(LowerError {
+                                span: *span,
+                                message: format!(
+                                    "`{} {}` is not a step plzn's {driver} runs",
+                                    if h.is_send() { "send" } else { "recv" },
+                                    h.message_name(),
+                                ),
+                            });
+                        }
+                    }
+                }
+                Step::Dtls { op, span } if dtls12 => {
+                    if let Some(why) = ir::dtls12_driver_refuses_op(plzn_is_client, op) {
+                        errors.push(LowerError {
+                            span: *span,
+                            message: format!("`{}` {why}", op.keyword()),
+                        });
+                    }
+                }
+                Step::SendKeyUpdate { span, .. } | Step::RecvKeyUpdate { span, .. }
+                    if version != TlsVersion::Tls13 =>
+                {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "KeyUpdate is a TLS 1.3 message; earlier versions have none"
+                            .into(),
+                    });
+                }
+                Step::RecvAlert { span, .. } if dtls12 => {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: format!(
+                            "`recv alert` is not a step plzn's {driver} runs; an alert that \
+                             ends the test is `expect alert LEVEL/DESCRIPTION`"
+                        ),
+                    });
+                }
+                Step::SendEarlyData { span, .. } if !plzn_is_client => {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "`send EarlyData` is a step of plzn's client; it needs \
+                                  `uut server`"
+                            .into(),
+                    });
+                }
+                Step::RecvEarlyData { span, .. } if plzn_is_client => {
+                    errors.push(LowerError {
+                        span: *span,
+                        message: "`recv EarlyData` is a step of plzn's server; it needs \
+                                  `uut client`"
+                            .into(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+    }
+
     // Enforce: if any expectation (default or override) is `ok`, the flow must
     // end with an operation that proves the claimed property. A terminal,
     // explicit receive matcher is sufficient for a conformance check that is
@@ -2793,6 +2961,29 @@ fn lower_with_binding(
                     }),
                 }
             }
+            // `assert key_updates == N`: the KeyUpdates the peer sent over the
+            // flow, counted wherever they were read.
+            AssertKind::Eq { path, value }
+                if path.parts.len() == 1 && path.parts[0].name == "key_updates" =>
+            {
+                match value {
+                    ast::FieldValue::Int(n) if n.value >= 0 && n.value <= u32::MAX as i64 => {
+                        if version == TlsVersion::Tls13 {
+                            asserts.push(ir::Assert::KeyUpdates(n.value as u32))
+                        } else {
+                            errors.push(LowerError {
+                                span: a.span,
+                                message: "`assert key_updates == N` needs TLS 1.3 or DTLS 1.3"
+                                    .into(),
+                            })
+                        }
+                    }
+                    _ => errors.push(LowerError {
+                        span: a.span,
+                        message: "`assert key_updates == N` takes a non-negative count".into(),
+                    }),
+                }
+            }
             // `assert app_data_records == N`: the application-data records the
             // endpoint received over the flow (a duplicate the peer answered
             // twice shows up as one too many).
@@ -2893,7 +3084,7 @@ fn lower_with_binding(
             AssertKind::Eq { .. } => {
                 errors.push(LowerError {
                     span: a.span,
-                    message: "unsupported equality assertion; available paths are `new_session_tickets`, `resumed`, `negotiated.cipher`, and `negotiated.early_data_accepted`".into(),
+                    message: "unsupported equality assertion; available paths are `new_session_tickets`, `key_updates`, `app_data_records`, `resumed`, `negotiated.cipher`, and `negotiated.early_data_accepted`".into(),
                 });
             }
         }
@@ -3238,6 +3429,7 @@ fn lower_with_binding(
         session_name: None,
         resumes: None,
         force_resumption: false,
+        session_uut: false,
         advertise_psk_modes: session_ticket,
         resume_by_session_id,
         resume_psk_ke,
@@ -3355,6 +3547,7 @@ fn lower_with_binding(
             dtls_max_hello_verify_requests: u.dtls_max_hello_verify_requests,
             dtls_cookie_lifetime_s: u.dtls_cookie_lifetime_s,
             dtls_restart_handover: u.dtls_restart_handover,
+            knobs: u.knobs.clone(),
             min_key_update_interval_ms: u.min_key_update_interval_ms,
             psk_secret: u.psk_secret.clone(),
             psk_identity: u.psk_identity.clone(),
@@ -3545,6 +3738,7 @@ fn lower_exporter(
     let mut context_seen = false;
     let mut length = 32usize;
     let mut length_seen = false;
+    let mut unavailable = false;
     for field in fields {
         match field.field.name.as_str() {
             "label" if label.is_none() => match &field.value {
@@ -3589,7 +3783,16 @@ fn lower_exporter(
                     }
                 }
             }
-            "label" | "context" | "length" => {
+            "unavailable" if !unavailable => match &field.value {
+                ast::FieldValue::Ident(v) if v.name == "true" => unavailable = true,
+                _ => {
+                    return Err(LowerError {
+                        span: field.span,
+                        message: "Exporter `unavailable` takes only `true`".into(),
+                    });
+                }
+            },
+            "label" | "context" | "length" | "unavailable" => {
                 return Err(LowerError {
                     span: field.span,
                     message: format!("duplicate Exporter `{}` field", field.field.name),
@@ -3599,7 +3802,7 @@ fn lower_exporter(
                 return Err(LowerError {
                     span: field.span,
                     message: format!(
-                        "Exporter takes only `label`, `context`, and `length`, not `{}`",
+                        "Exporter takes only `label`, `context`, `length`, and `unavailable`, not `{}`",
                         other
                     ),
                 });
@@ -3619,7 +3822,7 @@ fn lower_exporter(
             message: "Exporter label collides with a TLS PRF label reserved by RFC 5705".into(),
         });
     }
-    Ok((label, context, length))
+    Ok((label, context, length, unavailable))
 }
 
 fn lower_early_data_size(
@@ -4253,6 +4456,9 @@ fn validate_hello_field_context(
     for field in overrides {
         let required = match field.field.name.as_str() {
             "cookie" if protocol != ir::Protocol::Dtls => "DTLS",
+            "message_seq" if !(protocol == ir::Protocol::Dtls && version == TlsVersion::Tls12) => {
+                "DTLS 1.2"
+            }
             "key_share_point" if version != TlsVersion::Tls13 => "TLS 1.3 or DTLS 1.3",
             _ => continue,
         };
@@ -5876,6 +6082,11 @@ fn audit_named_literals(test: &Test) -> Vec<LowerError> {
     for f in flows {
         for st in &f.steps {
             audit_step(st, &mut errors, &mut vars);
+        }
+    }
+    for u in test.sessions.iter().filter_map(|s| s.uut.as_ref()) {
+        for (d, lit) in &u.numeric_literals {
+            audit_literal(*d, lit.value, lit.span, &mut errors);
         }
     }
     if let Some(u) = &test.uut {

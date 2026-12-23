@@ -1,0 +1,116 @@
+# Forged ClientHello fragments around a cookie exchange. Until a cookie comes
+# back the server has no reason to believe a ClientHello came from the address
+# on it, so a fragment anyone could have sent must not use up the handshake
+# of the client that is really there.
+#
+# Each forged record has a record sequence number the client's own records do
+# not reach (0x20 and up), so that a server which tracks a replay window for
+# epoch 0 does not drop the client's next record as a replay.
+
+# One byte of a 100-byte ClientHello at message_seq 0, sent once the server is
+# waiting for the cookie at message_seq 1.
+plzn tls "dtls12/server-ignores-partial-client-hello-during-cookie-exchange" {
+  syntax 1.2
+  rfc 6347 section 4.2.1
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: true
+  }
+  flow handshake after recv HelloVerifyRequest {
+    send raw "16 fefd 0000 000000000020 000d" + "01 000064 0000 000000 000001" + "aa"
+    expect silence
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# A bare handshake header for a ClientHello of length zero, at message_seq 0.
+# It is a complete message as far as reassembly goes and it is not a
+# ClientHello. A server may drop it or refuse it; this is the server that
+# drops it, and the cookie exchange in progress has to survive.
+plzn tls "dtls12/server-ignores-empty-client-hello-during-cookie-exchange" {
+  syntax 1.2
+  rfc 6347 section 4.2.1
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: true
+  }
+  skip openssl "refuses it with decode_error; see dtls12/server-rejects-empty-client-hello-during-cookie-exchange"
+  flow handshake after recv HelloVerifyRequest {
+    send raw "16 fefd 0000 000000000020 000c" + "01 000000 0000 000000 000000"
+    expect silence
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# The server that refuses it: OpenSSL takes a ClientHello at message_seq 0
+# after its HelloVerifyRequest as a new first ClientHello, parses it, and
+# finds it too short.
+plzn tls "dtls12/server-rejects-empty-client-hello-during-cookie-exchange" {
+  syntax 1.2
+  rfc 6347 section 4.2.1
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: true
+  }
+  skip botan "drops it; see dtls12/server-ignores-empty-client-hello-during-cookie-exchange"
+  skip libressl "drops it; see dtls12/server-ignores-empty-client-hello-during-cookie-exchange"
+  flow handshake after recv HelloVerifyRequest {
+    send raw "16 fefd 0000 000000000020 000c" + "01 000000 0000 000000 000000"
+    wait 100ms
+  }
+  expect alert fatal/decode_error
+}
+
+# Before any ClientHello: the last byte of a ClientHello declared as 64 KiB.
+# No real ClientHello has that length, so if the fragment is kept in the
+# reassembly slot for message_seq 0, the client's ClientHello conflicts with
+# it.
+plzn tls "dtls12/server-ignores-client-hello-fragment-before-cookie-exchange" {
+  syntax 1.2
+  rfc 6347 section 4.2.1
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: true
+  }
+  flow {
+    send raw "16 fefd 0000 000000000020 000d" + "01 010000 0000 00ffff 000001" + "aa"
+    expect silence
+    send ClientHello
+    recv HelloVerifyRequest
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

@@ -1,0 +1,45 @@
+# RFC 8446 5.1 on legacy_record_version: "a record containing an initial
+# ClientHello SHOULD have version 0x0301 (reflecting TLS 1.0) and a record
+# containing a second ClientHello or a ServerHello MUST have version 0x0303".
+# The first value is for middleboxes and old servers that refuse anything
+# newer in a first record; the second is fixed.
+
+# The initial ClientHello goes out in records of version 0x0301. That is a
+# SHOULD: LibreSSL and wolfSSL use 0x0303, which a TLS 1.3 server ignores.
+plzn tls "client/tls13-initial-client-hello-record-version" {
+  syntax 1.3
+  rfc 8446 section 5.1
+  chain: [ecdsa_p256]
+  skip libressl "sends its initial ClientHello in a record of version 0x0303, which RFC 8446 5.1 allows"
+  skip wolfssl "sends its initial ClientHello in a record of version 0x0303, which RFC 8446 5.1 allows"
+  uut client {
+    versions: [tls13]
+  }
+  flow handshake {
+    recv ClientHello { record_version: 0x0301 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# The ClientHello that answers a HelloRetryRequest goes out in records of
+# version 0x0303, whatever the first one used.
+plzn tls "client/tls13-second-client-hello-record-version" {
+  syntax 1.3
+  rfc 8446 section 5.1
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [tls13]
+    curves: [x25519, secp384r1, secp256r1]
+  }
+  peer { capabilities: [secp256r1, hrr] }
+  flow handshake {
+    recv ClientHello
+    send HelloRetryRequest { key_share_group: secp256r1 }
+    recv ClientHello { record_version: 0x0303 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

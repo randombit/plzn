@@ -13,3 +13,54 @@ plzn tls "dtls12/frag-overlap-mismatch" {
   expect alert fatal/decrypt_error if openssl
   expect alert fatal/protocol_version if libressl
 }
+
+# The same disagreement in a message that is not a ClientHello. By then the
+# server has committed to one handshake, and two copies of a fragment that
+# differ cannot both belong to it.
+plzn tls "dtls12/frag-overlap-mismatch-client-key-exchange" {
+  syntax 1.0
+  rfc 6347 section 4.2.3
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+  }
+  flow handshake { send ClientKeyExchange @ overlap_mismatch 16 }
+  expect alert fatal/decode_error
+}
+
+# Two copies of the first part of a ClientHello that differ in one byte of
+# the random, each a valid start, and then the rest. A ClientHello begins a
+# handshake and nothing at epoch 0 is authenticated, so there is no saying
+# which copy is the client's: if the disagreement were an error, one planted
+# fragment would cost every later ClientHello its handshake. The server
+# answers the ClientHello it ends up with, and the client that is really
+# there is served afterwards.
+plzn tls "dtls12/server-answers-client-hello-with-conflicting-overlap" {
+  syntax 1.3
+  rfc 6347 section 4.2.3
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: true
+  }
+  flow {
+    send raw "16 fefd 0000 000000000020 002a" + "01 00002a 0000 000000 00001e" + "fefd" + 0xab * 28
+    send raw "16 fefd 0000 000000000021 002a" + "01 00002a 0000 000000 00001e" + "fefd" + 0xab * 8 + "54" + 0xab * 19
+    expect silence
+    send raw "16 fefd 0000 000000000022 0018" + "01 00002a 0000 00001e 00000c" + 0xab * 4 + "00 00 0002 c02b 0100"
+    recv HelloVerifyRequest { adopt: false, message_seq: 0 }
+    send ClientHello
+    recv HelloVerifyRequest { message_seq: 0 }
+    send ClientHello
+    recv ServerHello { message_seq: 1 }
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

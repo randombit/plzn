@@ -1,0 +1,90 @@
+# A client keeps the sessions it was given, and its policy changes under
+# them. Each case here makes one connection, then a second with a `uut` block
+# of its own in the same client process, so the session from the first is
+# there when the second ClientHello is written.
+
+# The first connection settles on AES-128-GCM. The client then allows only
+# AES-256-GCM. A ClientHello that asks to resume a session must list that
+# session's cipher suite (RFC 5246 7.4.1.2), and this client no longer may,
+# so the session is not offered: the session_ticket extension is empty and a
+# full handshake follows.
+plzn tls "client/tls12-session-with-a-suite-no-longer-allowed-is-not-offered" {
+  syntax 1.3
+  rfc 5246 section 7.4.1.2
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [tls12]
+    cipher_suites: [ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]
+  }
+  peer { capabilities: [session_ticket] }
+  xfail openssl "offers the ticket, with a session ID, of a session whose cipher suite its ClientHello no longer lists"
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close alert warning/close_notify
+    }
+    expect ok
+  }
+
+  session later {
+    uut {
+      cipher_suites: [ECDHE_ECDSA_WITH_AES_256_GCM_SHA384]
+    }
+    flow {
+      recv ClientHello {
+        lacks_cipher_suite: ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        ext session_ticket == raw ""
+      }
+      send ServerHello
+      send Certificate
+      send ServerKeyExchange
+      send ServerHelloDone
+      recv ClientKeyExchange
+      recv ChangeCipherSpec
+      recv Finished
+      send NewSessionTicket
+      send ChangeCipherSpec
+      send Finished
+      send AppData
+      recv AppData
+    }
+    expect ok
+  }
+}
+
+# The first connection is TLS 1.3 and leaves a TLS 1.3 session behind. The
+# client is then held to TLS 1.2 with one CBC suite, a policy under which no
+# TLS 1.3 cipher suite exists. The stored session must not get in the way: the
+# ClientHello offers no PSK and the TLS 1.2 handshake completes.
+plzn tls "client/tls12-stored-tls13-session-does-not-break-tls12" {
+  syntax 1.3
+  rfc 8446 section 4.2.11
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [tls13, tls12]
+  }
+
+  session initial [version: tls13] {
+    flow handshake {
+      send AppData
+      recv AppData
+      close alert warning/close_notify
+    }
+    expect ok
+  }
+
+  session later [version: tls12] {
+    uut {
+      versions: [tls12]
+      cipher_suites: [ECDHE_ECDSA_WITH_AES_256_CBC_SHA]
+    }
+    flow handshake {
+      recv ClientHello { lacks_ext: pre_shared_key }
+      send AppData
+      recv AppData
+    }
+    expect ok
+  }
+}

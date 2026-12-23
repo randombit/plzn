@@ -1,5 +1,5 @@
 plzn tls "client/tls13-client-key-update" {
-  syntax 1.0
+  syntax 1.3
   rfc 8446 section 4.6.3
   chain: [default]
   skip rustls "no automatic key-update policy (records_per_traffic_key)"
@@ -19,5 +19,6 @@ plzn tls "client/tls13-client-key-update" {
     send AppData
     recv AppData
   }
+  assert key_updates == 1
   expect ok
 }

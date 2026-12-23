@@ -1,0 +1,22 @@
+# A limit of zero records per traffic key means there is no limit: the server
+# never sends a KeyUpdate of its own. Sixteen records each way would have
+# drawn several at any small limit, and one per record if zero were taken for
+# a limit already reached.
+plzn tls "server/tls13-auto-key-update-disabled" {
+  syntax 1.3
+  rfc 8446 section 4.6.3
+  chain: [default]
+  uut server {
+    versions: [tls13]
+    records_per_traffic_key: 0
+    session_tickets: 0
+  }
+  flow handshake {
+    repeat 16 {
+      send AppData
+      recv AppData
+    }
+  }
+  assert key_updates == 0
+  expect ok
+}

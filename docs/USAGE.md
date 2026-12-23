@@ -15,7 +15,12 @@ when formatting.
 
 1. Write a `.plzn` file
 2. `plzn fmt file.plzn` -- apply canonical whitespace formatting
-3. `plzn lint file.plzn` -- parse + schema check, instant, no network
+3. `plzn lint file.plzn` -- parse + schema check, instant, no network. It
+   also refuses a step the driver for the test's protocol, version and role
+   has no code for (`recv HelloVerifyRequest` in a TLS flow, `restart` with
+   `uut client`, `send KeyUpdate` before TLS 1.3), so a flow that lints is
+   one plzn can run; a step taken in the wrong state is still a run-time
+   failure
 4. `plzn run --shim shims/build/botan_shim file.plzn` -- or pass any compatible shim executable
 5. Read the output and iterate
 
@@ -360,6 +365,12 @@ AppData` checks the response length requested by the oldest send, while an
 explicit `{ size: N }` matcher overrides it. Payload contents are deliberately
 not part of the test language: both sides generate their test bytes from the
 request instead of carrying HTTP or other application-specific literals.
+
+`recv AppData { record_length: N }` (syntax 1.3, TLS only) also looks at the
+record: the step has to read exactly one application-data record, and the
+length field of its header has to be N. That is the protected length, so 32
+bytes are 56 under TLS 1.2 AES-GCM (explicit nonce and tag) and 49 in TLS 1.3
+(content type and tag) unless the sender pads the record.
 `send AppData { size: 0 }` therefore emits one empty application-data record
 and continues immediately. `send AppData { size: 32 } @ fragment 1` puts each
 of the 32 bytes in its own record; the shim's incremental request decoder
@@ -476,7 +487,11 @@ plzn tls "usage/check-server-version" {
 When the preset receives the ServerHello, its `legacy_version` must equal
 0x0303, else the test fails with a matcher-mismatch diagnostic. `has_ext: 0xNNNN`
 and `lacks_ext: 0xNNNN` assert an extension's presence or absence;
-`random_suffix: [...]` matches the tail of the server random.
+`random_suffix: [...]` matches the tail of the server random, and
+`lacks_random_suffix: [...]` fails when the random ends with those bytes (a
+server negotiating its highest version sets no downgrade sentinel). Both work
+on a DTLS ServerHello too, and `lacks_random_suffix` may be given once per
+value to rule out.
 
 ### Extension deltas
 
@@ -797,7 +812,7 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 | `alpn_decline` | `true` / `false` | shim refuses every offered protocol |
 | `srtp_profiles` | `[srtp_aes128_cm_hmac_sha1_80, ...]` | DTLS-SRTP profiles the UUT offers/accepts, in preference order |
 | `expect_srtp_profile` | a profile name or wire value | assert the library reports this negotiated profile (`0` = none) |
-| `signing_prefs`, `verify_prefs` | `[rsa_pss_rsae_sha256, 0x0403]` | signature schemes the shim signs with / accepts from plzn (`verify_prefs` on a client is its signature_algorithms extension and is enforced on the ServerKeyExchange it receives; OpenSSL keeps a client's two lists in one, so it refuses `signing_prefs` and `verify_prefs` together on a client unless they name the same list; the rustls shim applies it to its accept-any verifier, client role only) |
+| `signing_prefs`, `verify_prefs` | `[rsa_pss_rsae_sha256, 0x0403]` | signature schemes the shim signs with / accepts from plzn (`verify_prefs` on a client is its signature_algorithms extension and is enforced on the ServerKeyExchange it receives; OpenSSL keeps a client's two lists in one, so it refuses `signing_prefs` and `verify_prefs` together on a client unless they name the same list; the rustls shim applies it to its accept-any verifier, client role only). `verify_prefs: none` means no scheme at all is acceptable, which an empty list cannot say (Botan only; a TLS 1.2 server then has nothing to put in a CertificateRequest) |
 | `server_preference` | `true` / `false` | server selects by its own suite (and, Botan/OpenSSL, group) order instead of the client's |
 | `renegotiation` | `none` / `client` / `server` / `both` | which side may initiate renegotiation; `none` refuses with a `no_renegotiation` warning |
 | `session_tickets` | `0`, `1`, `2`, ... | tickets issued per handshake; `0` also disables resumption |
@@ -806,6 +821,13 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 | `record_size_limit` | `64` ... `16385` | RFC 8449 receive limit the UUT advertises and enforces |
 | `max_handshake_message_size` | `0` ... `16777215` | largest handshake message body the UUT accepts from plzn, in bytes, every message type alike (`0` = no limit; syntax 1.1). See "Handshake message size limits" |
 | `records_per_traffic_key` | `0`, `4`, ... | TLS 1.3: send an automatic KeyUpdate after this many records (Botan only; `0` = never) |
+| `max_useless_records` | `4`, ... / `none` | how many records in a row may do nothing for the connection (warning alerts, empty records) before the UUT cuts the peer off; `none` = no limit (Botan only) |
+| `session_ticket_lifetime` | `86400`, ... | the ticket lifetime the UUT's policy asks for, in seconds; `0` = tickets do not expire (Botan only) |
+| `status_request` | `true` / `false` | whether a client UUT offers, and a server UUT answers, the status_request extension (Botan only; `ocsp_stapling` is the server's staple itself) |
+| `psk_identity_hint` | `none` | a PSK server UUT gives no identity hint, so a plain PSK key exchange has no ServerKeyExchange (Botan only) |
+| `write_after_peer_close` | `4`, ... | TLS 1.3: after plzn's close_notify the UUT keeps its write side open (RFC 8446 6.1), writes this many one-byte application records, and closes (Botan only). Read them with `recv AppData { size: 1 }` |
+| `use_ecc_point_compression` | `true` / `false` | TLS 1.2: the UUT prefers compressed EC points in ec_point_formats and for its ECDHE share (Botan only) |
+| `minimum_record_size` | `2048`, ... | TLS 1.3: the UUT pads each record it protects until content, content type and padding come to this many bytes (RFC 8446 5.4); `recv AppData { record_length: N }` sees the result (Botan only) |
 | `key_update` | `true` / `false` | initiate one post-handshake KeyUpdate before application data (BoringSSL; useful for DTLS 1.3 ACK/epoch tests) |
 | `extended_master_secret` | `require` / `allow` / `off` | RFC 7627 posture; `require` rejects a client without it, `off` never negotiates it |
 | `encrypt_then_mac` | `true` / `false` | negotiate RFC 7366 on CBC suites |
@@ -817,7 +839,7 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 | `psk_secret`, `psk_identity` | `"0a0b0c0d"`, `"name"` | the pre-shared key the shim actually holds when it must differ from the test's `psk { }` block: a wrong key, an unknown identity |
 | `client_cert` | `valid` / `untrusted` / `none` / `expired` | the credential a shim CLIENT answers a CertificateRequest with: the trusted self-signed default, an untrusted self-signed one, no certificate at all (an empty Certificate), or a trusted but expired one (`shims/testdata/*_client_*`) |
 | `renegotiate_after_handshake` | `true` / `false` | a shim CLIENT starts a renegotiation once one application-data round trip has completed (TLS 1.2 and DTLS 1.2; plzn's server takes it, see the flight-step table) |
-| `hello_request_after_app_data` | `true` / `false` | a shim SERVER sends a HelloRequest once application data has flowed (RFC 5246 7.4.1.1, tlsfuzzer's protected-resource renegotiation); rustls SKIPs |
+| `hello_request_after_app_data` | `true` / `false` | a shim SERVER sends a HelloRequest once application data has flowed (RFC 5246 7.4.1.1, tlsfuzzer's protected-resource renegotiation); TLS 1.2 and DTLS 1.2; rustls SKIPs |
 | `require_client_cert_on_renegotiation` | `true` / `false` | with `hello_request_after_app_data`, that renegotiation requires a client certificate the initial handshake did not (plzn's client answers with the CA-issued test credential) |
 | `half_rtt_data` | `["h", "r", "t"]` | a TLS 1.3 shim SERVER writes each string as one application record after its own Finished and before the client's |
 | `ocsp_stapling` | `true` / `false` | the shim server staples an OCSP response for its certificate (the runner generates a fresh, signed "good" response); OpenSSL 3.6 drops the staple for a self-signed leaf |
@@ -826,7 +848,11 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 A library that cannot apply a knob value says so instead of ignoring it: the
 shim exits with `unsupported_config` naming the knob, and the case is reported
 as `[SKIP] <id> — <backend> cannot apply: uut.<knob>: <why>` rather than
-passing vacuously. What each library can switch:
+passing vacuously. The newer knobs
+(`max_useless_records` and the others in the last row below) never reach a
+shim that does not list them as a feature in its `--plzn-shim-info`: the
+runner skips the case itself, with `uut.<knob>: <value>: this shim has no
+such control`. What each library can switch:
 
 | Knob | Botan | OpenSSL | rustls |
 |------|-------|---------|--------|
@@ -838,6 +864,7 @@ passing vacuously. What each library can switch:
 | `record_size_limit` | TLS 1.3 | unsupported | unsupported |
 | `max_handshake_message_size` | any | unsupported | unsupported |
 | `records_per_traffic_key` | any | unsupported | unsupported |
+| `max_useless_records`, `session_ticket_lifetime`, `status_request`, `psk_identity_hint`, `write_after_peer_close`, `use_ecc_point_compression`, `minimum_record_size`, `verify_prefs: none`, `dtls_max_retransmissions: none` | any | skipped | skipped |
 | `key_update` | unsupported | unsupported | unsupported |
 | `extended_master_secret` | `require`, `allow` | `allow`, `off` | `require`, `allow` |
 | `encrypt_then_mac` | both | both | `false` only (no CBC) |
@@ -1044,6 +1071,56 @@ shim client is pinned to that connection's selected version. Captured state is
 tagged with its protocol and version, so plzn never accidentally uses a TLS 1.2
 ticket/master secret in a TLS 1.3 handshake (or vice versa).
 
+A session may change the UUT's policy for its own connection with a `uut`
+block inside the session (syntax 1.3):
+
+```
+plzn tls "usage/session-not-resumed-after-policy-change" {
+  syntax 1.3
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    cipher_suites: [ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]
+  }
+  peer { capabilities: [session_ticket] }
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+  }
+
+  session again [resumes: initial] {
+    uut {
+      cipher_suites: [ECDHE_ECDSA_WITH_AES_256_GCM_SHA384]
+    }
+    flow handshake {
+      recv ServerHello { resumed: false }
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == false
+  }
+}
+```
+
+The block has no role and takes any field of the test's `uut` block. What it
+sets replaces the test's value for that one connection; the next session
+starts from the test's block again. The shim is still one process, so the
+sessions and tickets from the earlier connections are there when the changed
+policy takes effect. Only a shim that can rebuild its configuration between
+connections runs such a test (the Botan and OpenSSL shims do); the others
+skip it. plzn's own endpoint follows the session's block as well: a session
+whose block sets `require_client_cert: true` is lowered with the
+client-authentication handshake. A `flow handshake` in a session that
+`resumes` is the abbreviated handshake, with a fallback to a plain full one
+when the server declines; write the flow out when the full handshake that
+follows a declined resumption has more in it (a CertificateRequest, say).
+
 `assert resumed == true|false` checks the actual abbreviated/full-handshake
 outcome after a successful flow. For adversarial client tests,
 `force_resume: true` may be added to a cross-version session that `resumes`
@@ -1213,8 +1290,12 @@ plzn tls "usage/robot-oracle-probe" {
 }
 ```
 
-`wait N ms` sleeps, then probes the socket. Silence passes; anything the peer
-sent fails the step and is reported. Here the static-RSA ClientKeyExchange has
+`wait N ms` reads for that long. Silence passes; anything the peer sent that
+no step has read fails the step and is reported, an alert as the alert. That
+includes what earlier steps took off the wire and left unread, a retransmitted
+flight, a HelloVerifyRequest and application data, so `wait` is the step for
+"this must draw no response". What is let by is listed under the DTLS steps
+below. Here the static-RSA ClientKeyExchange has
 been sent and a server that answered before Finished would be a Bleichenbacher
 oracle. (OpenSSL's shim reports the abandoned handshake as its own failure, so
 that backend is skipped; the ROBOT corpus files carry the full rationale.)
@@ -1301,6 +1382,10 @@ plzn tls "usage/client-tls13-roundtrip" {
   `legacy_version`, `random`, `legacy_session_id`, `compression_methods`
   (exact), `cipher_suites`, `supported_groups`, `signature_algorithms`
   (contains-all; names or wire values), `has_ext: 0xNNNN`, `lacks_ext`.
+  `record_version: 0xNNNN` is about how the message arrived: every TLS
+  handshake record that carried it has that version in its header (RFC 8446
+  5.1 allows 0x0301 for an initial ClientHello and requires 0x0303 for the
+  one that answers a HelloRetryRequest). TLS only.
 - **TLS 1.2 negotiation** in plzn's server follows the client's offer: the
   ECDHE curve comes from the client's supported_groups against the server's
   set (`peer.capabilities` group tokens; default x25519, secp256r1, secp384r1, secp521r1;
@@ -1613,16 +1698,35 @@ a record sequence number other than its place in the handshake, lose the one
 before it: `send ClientHello`, `hold_flight`, `retransmit_flight` leaves the
 first copy undelivered and sends a second under the next number.
 
+`send ClientHello { message_seq: N }` (syntax 1.3, DTLS 1.2 with `uut
+server`, a flow of explicit steps) is the other direction: that ClientHello
+goes out numbered N, and the client's later messages count on from N + 1. The
+client then expects the server's answer at N as well, which is where RFC 6347
+4.2.2 as erratum 5186 reads it has a server number its HelloVerifyRequest or
+ServerHello. It is for a client that is further on than the server, as after
+RFC 6347 4.2.8 replaced the association it began its cookie exchange with.
+
 A bare `recv HelloVerifyRequest` puts up with a server that skips the cookie
 exchange and sends its ServerHello. With a matcher in braces the
 HelloVerifyRequest has to arrive.
+
+`recv HelloVerifyRequest` adopts what it reads: plzn's client takes the
+cookie, forgets the ClientHello that was awaiting an answer, and expects the
+server's next message at the sequence after the HelloVerifyRequest. That is
+right for the answer to the ClientHello the client last sent. A
+HelloVerifyRequest that answers an earlier ClientHello, delayed in the
+network or replayed with `replay_flight`, is one a real client drops, and
+`recv HelloVerifyRequest { adopt: false }` (syntax 1.3) reads it that way: the
+matchers are applied and nothing about the client changes, so a
+`retransmit_flight` after it resends the flight from before it. The next
+unread record has to be that HelloVerifyRequest.
 
 | Step | Effect |
 |------|--------|
 | `advance_clock 1s` (also `ns`, `us`, `ms`) | advance the shim's virtual retransmit clock and wait until timeout handling completes; emitted datagrams are buffered for the next receive step |
 | `expect next_timeout 1s` | require the UUT's currently reported remaining retransmission timeout to equal the duration exactly |
 | `expect no_timeout` | require that the UUT has no retransmission timer armed |
-| `expect silence` (server role, DTLS 1.2, syntax 1.2) | require that every datagram the UUT has sent was read by a receive step, and that it answers nothing plzn has sent since. No waiting is involved: the buffered flight is sent, then a clock advance of zero, and the shim acknowledges that only after dealing with everything before it. An alert found this way is reported as the alert. Needs a shim with a virtual clock, like `advance_clock` |
+| `expect silence` (server role, DTLS 1.2, syntax 1.2) | require that every datagram the UUT has sent was read by a receive step, and that it answers nothing plzn has sent since. No waiting is involved: the buffered flight is sent, then a clock advance of zero, and the shim acknowledges that only after dealing with everything before it. An alert found this way is reported as the alert, and a UUT that closed without one as the close. The report names what was unread. `wait N ms` asks the same thing over a stretch of wall-clock time and needs no virtual clock. Needs a shim with a virtual clock, like `advance_clock` |
 | `expect peer_restarts 1` (server role, DTLS 1.2, syntax 1.2) | require that the UUT has reported exactly this many peer restarts (RFC 6347 4.2.8) since the connection began. The buffered flight is sent first, and the shim answers once it has dealt with everything sent before, so the count is the one after the step above. Sets `requires.peer_restarts`: a shim whose library does not report restarts SKIPs |
 | `set_timeout 250ms` | rescale the UUT's live timeout schedule, preserving the current backoff level; OpenSSL and BoringSSL (Botan has no live setter API and SKIPs) |
 | `set_mtu 512` | DTLS 1.3: change the UUT's live path MTU before a retransmission |
@@ -1654,26 +1758,51 @@ HelloVerifyRequest has to arrive.
 | `assert max_datagram_size 256` | post-trace: every datagram the UUT emitted was at most N bytes |
 | `expect_retransmit no_ccs` | as `expect_retransmit`, and the resent flight must carry no ChangeCipherSpec (a renegotiation ClientHello retransmit) |
 | `discard_flight` | flush our pending flight, then read and drop everything the peer has in flight until it falls silent (simulated loss) |
-| `retransmit_flight` | re-send the last flight's records under FRESH record sequence numbers, as a real retransmission timer would (`resend_flight` replays the identical datagram) |
+| `retransmit_flight` | re-send the last flight's records under FRESH record sequence numbers, as a real retransmission timer would (`resend_flight` replays the identical datagram). With `uut server` the flight is the last handshake flight: application data is never retransmitted, so a `send AppData` since then neither joins the flight nor replaces it |
 | `retransmit_flight split [0, 2, 1]` | the same, one datagram per listed record in that order; the peer must stay silent until the last one |
 | `hold_flight` | set the pending flight aside instead of flushing it (a delayed datagram) |
 | `hold_retransmit` | set a fresh-sequence retransmission of the last flight aside |
 | `release_flight` / `release_flight [1]` | send the held datagram, or only its listed records; an indexed release retains the unselected records for a later `release_flight` (whose indices refer to the smaller held set) |
 | `replay_flight 2` | send the Nth flushed datagram (1-based) again, byte-identical |
+| `pack_replayed_flight 1` | put the handshake messages of the Nth flight sent (1-based) after the last message of the pending flight, in the same record; write it after the `send` it applies to. Both must be epoch 0 handshake records. The peer reads a live message and then a stale one from one record (both roles) |
 | `map_record_sequences identity` / `multiply N` / `xor N` | map subsequently allocated outbound record sequence numbers before sealing; use `multiply 1023` for large replay-window gaps or `xor 63` for descending runs of 64 with forward jumps between them (the oldest record is N behind the newest, so `xor N` needs a replay window of N + 1 records) |
 | `send HelloRequest` (server role) | open a stepped renegotiation; a second one while it is pending is a crossed request |
 | `recv ClientHello` after the initial Finished (server role) | take a client-initiated renegotiation (`uut client { renegotiate_after_handshake }`): spell out the second handshake, `send HelloVerifyRequest` first for a cookie exchange on it, or refuse it with `send alert warning/no_renegotiation` and carry on at epoch 1; a renegotiation ClientHello that arrives during `recv AppData` is accepted on its own, and application data crossing it under the old keys is delivered by the next read |
 | `begin_renegotiation` (client role) | reset to a renegotiation handshake, then drive it with explicit `send`/`recv` steps |
 | `restart` (client role) | forget the association and start a fresh one at epoch 0 on the same 5-tuple (RFC 6347 4.2.8) |
+| `restart resume` (client role, syntax 1.3) | as `restart`, and the ClientHellos that follow offer the session of the association given up: the session ID its server chose, and its ticket if one was issued. The handshake after it is abbreviated when the server takes the session: `recv ServerHello`, `recv ChangeCipherSpec`, `recv Finished`, `send ChangeCipherSpec`, `send Finished`; `assert resumed == true` checks that it was |
 | `hvr_flood 24 max_answers 4` (server role) | send N HelloVerifyRequests with distinct cookies; the client may answer at most M |
 | `rotate_cookie_secret` (server role) | tell the shim server to rotate its DTLS cookie secret (a runtime control frame); a cookie it issued earlier stops verifying, so the client must answer a fresh HelloVerifyRequest (RFC 6347 4.2.1) |
 | `send alert warning/no_renegotiation` | an alert record under the current keys, without closing (both roles, TLS and DTLS) |
 
-`wait` on the DTLS server side fails on any datagram except a close_notify
-warning (a clean close in progress); a peer that closes the connection during a
-`wait` is reported as a clean close (`expect close`), unless plzn itself sent
-close_notify first. `send AppData` / `recv AppData` use the same random-data
-request/response protocol in both DTLS roles.
+`wait` fails on anything the peer sent that no step has read, in both roles. A
+peer that closes the connection during a `wait` is reported as a clean close
+(`expect close`), unless plzn itself sent close_notify first. The exceptions
+are the things a peer may send unasked:
+
+| connection | let by during a `wait` |
+|---|---|
+| TLS, either role | a post-handshake NewSessionTicket (counted for `assert new_session_tickets`) or KeyUpdate (the read keys follow it; counted for `assert key_updates`) |
+| DTLS 1.2, `uut client` | a close_notify warning (a clean close in progress) |
+| DTLS 1.2, `uut server` | nothing: a retransmitted flight, a HelloVerifyRequest or application data fails the step. Application data still counts for `assert app_data_records` |
+| DTLS 1.3, `uut client` | an ACK, as well as what TLS 1.3 lets by |
+| DTLS 1.3, `uut server` | what TLS 1.3 lets by. An ACK fails the step |
+
+A `wait` runs on the wall clock. A UUT whose retransmission timer does too
+(LibreSSL, GnuTLS) will retransmit into a `wait` that outlasts the timer, and
+that fails the step like any other response; on a virtual clock nothing fires
+unless the flow advances it. `expect silence` asks the same question without
+waiting, by way of the virtual clock, so it needs a shim that has one. Where
+the answer the UUT owes is a retransmission, read it with `expect_retransmit`
+and put the `wait` after it.
+
+The drain plzn runs after a flow that succeeded is not a `wait`. With a DTLS
+1.2 `uut server` it looks only for a deferred alert or a close, and a late
+retransmission or reply goes by; a flow that has to end in silence ends with
+a `wait`.
+
+`send AppData` / `recv AppData` use the same random-data request/response
+protocol in both DTLS roles.
 
 A flow that uses timer controls sets `requires.virtual_clock`. Both shims
 honour it: Botan runs its DTLS timer on the shim's monotonic clock and exposes
@@ -1697,7 +1826,7 @@ reachable through `uut`:
 |-------------|---------------------|---------|
 | `initial_timeout_ms`, `dtls_max_timeout_ms` | `dtls_initial_timeout`, `dtls_maximum_timeout` | the virtual-clock retransmit schedule (`DTLS_set_timer_cb`, doubling, capped) |
 | `dtls_flight_timeout_ms` | `dtls_flight_timeout` (DTLS 1.3 per-flight guard timer) | unsupported (SKIPs) |
-| `dtls_max_retransmissions` | `dtls_maximum_retransmissions` (the handshake gives up past it) | the budget the timer callback enforces before it stops re-sending |
+| `dtls_max_retransmissions` | `dtls_maximum_retransmissions` (the handshake gives up past it); `none` leaves the timer without a bound | the budget the timer callback enforces before it stops re-sending; `none` is skipped |
 | `dtls_max_hello_verify_requests` | `dtls_maximum_hello_verify_requests` | unsupported (SKIPs) |
 | `dtls_require_cookie` | `dtls_server_require_cookie_exchange` | `SSL_OP_COOKIE_EXCHANGE` (DTLS 1.3: the HelloRetryRequest cookie; the shim defaults it off there) |
 | `dtls_epoch0_restart` | `allow_dtls_epoch0_restart` | unsupported (SKIPs) |
@@ -1877,6 +2006,7 @@ server issues and renews tickets on every connection (see "Sessions").
 | `send AppData [{ size: N, reply: M \| none }] [@ record mutations]` | both | send an exact-size random request (default 32 bytes) asking the shim for M random response bytes (default: the request size) |
 | `recv AppData [{ size: N }]` | both | read application data and check its inferred or explicit response length; a response split over several records is reassembled (N may be a matrix variable) |
 | `recv Exporter { label: "...", context: "..." \| none, length: N }` | TLS/DTLS after Server Finished | independently derive RFC 5705/TLS 1.3 exported keying material on both endpoints and compare every byte; omitted context means no context, while `""` is an explicitly empty context; length defaults to 32 |
+| `recv Exporter { label: "...", context: "...", unavailable: true }` | TLS 1.2 after Server Finished | the UUT must refuse to export: RFC 7627 5.4 forbids exporting from a session without the extended master secret. The shim asks its library and answers with one byte. Botan, OpenSSL and Go shims can report it; the others skip |
 | `recv TLSUnique [{ unavailable: true }]` | TLS 1.0-1.2 | compare the RFC 5929 `tls-unique` binding (the first Finished), including its reversed direction on an EMS resumption; `unavailable: true` requires both APIs to reject it (RFC 7627 non-EMS resumption) |
 | `send EarlyData [{ size: N }] [@ record mutations]` | TLS 1.3 resumed client | send raw random 0-RTT plaintext (default 32 bytes), protected by `client_early_traffic_secret` |
 | `recv EarlyData [{ size: N }]` | TLS 1.3 resumed server | receive 0-RTT plaintext and optionally require its length |
@@ -1885,9 +2015,9 @@ server issues and renews tickets on every connection (see "Sessions").
 | `send KeyUpdate { request_update: update_requested \| update_not_requested }`, `recv KeyUpdate [{ ... }]` | TLS 1.3 | post-handshake key update |
 | `send Renegotiation [{ msg_type: N }]` | TLS 1.3, server | replay the ClientHello (or another type byte) as an encrypted post-handshake record |
 | `renegotiate [resumed] [insecure] [{ ClientHello overrides / +ext / -ext }]` | TLS 1.0-1.2, DTLS 1.2 | drive a second handshake (client-initiated in `uut server`, HelloRequest in `uut client`); `resumed` requires abbreviated legacy-TLS resumption using the established session ID or ticket, the optional block customizes the ClientHello, and `insecure` omits renegotiation_info |
-| `recv HelloRequest` | TLS 1.0-1.2, `uut server` | read a server HelloRequest asking plzn's client to renegotiate; answer with `renegotiate` or `send alert warning/no_renegotiation` |
+| `recv HelloRequest` | TLS 1.0-1.2 and DTLS 1.2, `uut server` | read a server HelloRequest asking plzn's client to renegotiate; answer with `renegotiate` or `send alert warning/no_renegotiation`. In DTLS 1.2 (syntax 1.3) answer with `begin_renegotiation` and the steps of the second handshake; the message takes `{ message_seq, record_seq }`, and the client then expects the ServerHello at message_seq 1 (RFC 6347 4.2.2) |
 | `begin_renegotiation` | TLS 1.0-1.2 client, DTLS 1.2 | start a renegotiation the flow then drives message by message (`send ClientHello` ... `recv Finished`), with app data and held fragments in between; later declarations shape the second handshake only |
-| `wait N ms` | both | sleep, then fail if the peer sent anything |
+| `wait N ms` | both | read for that long; fail if the peer has sent anything no step read (exceptions in the DTLS section) |
 | `repeat N { steps }` | both | the block N times over (0..4096; N may be a matrix variable), unrolled at lowering; nests with `coalesce` |
 | `send alert level/code` | both | an alert record under the current keys, no close (every TLS and DTLS driver, both roles) |
 | `close [alert level/code]` | both | close, optionally sending an alert first |
@@ -2012,7 +2142,7 @@ Messages plzn can build as the **client**: `ClientHello`, `ClientKeyExchange`,
 `legacy_version` (u16), `cipher_suite` (u16), `legacy_compression_method` (u8),
 `key_share_group` (u16, the group the server's key share answers with),
 `has_ext` / `lacks_ext` (u16 extension type), `extensions_exactly` (u16 list:
-these extension types and no others, in any order), `random_suffix` (bytes),
+these extension types and no others, in any order), `random_suffix` and `lacks_random_suffix` (bytes),
 `resumed` (`true` / `false`, TLS 1.0-1.2: whether the server echoed the session_id
 plzn's client offered -- a `session_id` capability resumption or, alongside a ticket,
 the fresh id RFC 5077 3.4 has the server echo to signal acceptance),
@@ -2370,6 +2500,7 @@ Post-trace asserts run after an otherwise-passing run:
 | `assert gcm_nonces_unique` | TLS 1.2 AES-GCM/CCM: the explicit nonce (RFC 5288 3) of every record received is distinct |
 | `assert gcm_nonces_monotonic` | the explicit nonces strictly increase (the sequence-number form RFC 5288 suggests; rustls draws a random one per record, so `skip rustls` it) |
 | `assert new_session_tickets == N` | TLS 1.3 client: exactly N post-handshake NewSessionTicket messages arrived over the flow (read by an explicit `recv NewSessionTicket`, absorbed while waiting for another message, or during a `wait`); unlike N repeated `recv NewSessionTicket` steps, an N+1th ticket fails the assert |
+| `assert key_updates == N` | TLS 1.3, either role: exactly N KeyUpdate messages arrived from the peer over the flow (read by an explicit `recv KeyUpdate`, or taken up while another message was awaited or during a `wait`). `== 0` shows a peer with no key limit sends none; an exact count shows it sent no more than the flow reads. A KeyUpdate still unread when the flow ends is not counted, so end the flow on a `recv` |
 | `assert app_data_records == N` | exactly N application-data records arrived from the peer over the whole flow (every content-type-23 record read, including those drained by a `wait`); a replay test asserts the UUT answered a request once and discarded the duplicate it was sent, rather than merely ignoring a second echo (RFC 6347 4.1.2.6) |
 | `assert resumed == true\|false` | TLS/DTLS session: the completed connection used (or did not use) an abbreviated/resumed handshake |
 | `assert negotiated.cipher == SUITE` | the cipher suite selected on the wire, using its registry name (or an unknown numeric value) |

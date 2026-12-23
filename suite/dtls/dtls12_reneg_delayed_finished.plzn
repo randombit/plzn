@@ -1,3 +1,10 @@
+# The held copy of the first handshake's final flight is released before the
+# renegotiation's ClientHello leaves plzn (a pending flight goes out at the
+# next `recv`), so the server sees it against a finished handshake. The copy
+# arriving in the middle of the renegotiation is a harder case and not one
+# every library survives: OpenSSL and LibreSSL take the old Finished, which
+# has the message sequence of the new one, for a Finished without a
+# ChangeCipherSpec and answer unexpected_message. Botan's own data has it.
 plzn tls "dtls12/reneg-delayed-finished" {
   syntax 1.0
   rfc 6347 section 4.2.2

@@ -67,6 +67,17 @@ template <typename Policy>
 constexpr bool has_records_per_traffic_key = requires(Policy p) { p.records_per_traffic_key(); };
 
 template <typename Policy>
+constexpr bool has_max_useless_records = requires(Policy p) { p.max_useless_records(); };
+
+template <typename Policy>
+std::optional<size_t> default_max_useless_records() {
+   if constexpr(has_max_useless_records<Policy>) {
+      return Policy().max_useless_records();
+   }
+   return std::nullopt;
+}
+
+template <typename Policy>
 uint64_t default_records_per_traffic_key() {
    if constexpr(has_records_per_traffic_key<Policy>) {
       return Policy().records_per_traffic_key();
@@ -145,7 +156,9 @@ class Shim_Policy final : public Botan::TLS::Policy {
             // default posture pins `uut { curves }` explicitly.
             // The same goes for the pure ML-KEM groups (draft-connolly): the
             // default policy offers only the ECDH hybrids, the library has all
-            // three parameter sets.
+            // three parameter sets. And for the 256-bit brainpool curves, which
+            // the default policy omits (Botan commit 93ef473312, "Prefer
+            // post-quantum and larger groups in the default TLS policy").
             auto groups = Botan::TLS::Policy::key_exchange_groups();
             for(const auto extra : {Botan::TLS::Group_Params_Code::FFDHE_2048,
                                     Botan::TLS::Group_Params_Code::FFDHE_3072,
@@ -154,7 +167,9 @@ class Shim_Policy final : public Botan::TLS::Policy {
                                     Botan::TLS::Group_Params_Code::FFDHE_8192,
                                     Botan::TLS::Group_Params_Code::ML_KEM_512,
                                     Botan::TLS::Group_Params_Code::ML_KEM_768,
-                                    Botan::TLS::Group_Params_Code::ML_KEM_1024}) {
+                                    Botan::TLS::Group_Params_Code::ML_KEM_1024,
+                                    Botan::TLS::Group_Params_Code::BRAINPOOL256R1,
+                                    Botan::TLS::Group_Params_Code::BRAINPOOL256R1TLS13}) {
                const Botan::TLS::Group_Params g(extra);
                if(g.is_available() && std::find(groups.begin(), groups.end(), g) == groups.end()) {
                   groups.push_back(g);
@@ -184,6 +199,11 @@ class Shim_Policy final : public Botan::TLS::Policy {
       }
 
       std::vector<Botan::TLS::Signature_Scheme> acceptable_signature_schemes() const override {
+         // `uut { verify_prefs: none }`: no scheme at all, which an empty
+         // list cannot say (that is "the library's default").
+         if(m_cfg.verify_prefs_none) {
+            return {};
+         }
          if(m_cfg.verify_prefs.empty()) {
             return Botan::TLS::Policy::acceptable_signature_schemes();
          }
@@ -370,6 +390,49 @@ class Shim_Policy final : public Botan::TLS::Policy {
          return m_cfg.session_tickets.value_or(Botan::TLS::Policy::new_session_tickets_upon_handshake_success());
       }
 
+      // `uut { max_useless_records: N | none }`: how many records in a row
+      // may do nothing for the connection before the peer is cut off.
+      // No `override`: released Botan packages do not expose this API yet.
+      std::optional<size_t> max_useless_records() const {
+         if(m_cfg.max_useless_records_none) {
+            return std::nullopt;
+         }
+         if(m_cfg.max_useless_records.has_value()) {
+            return static_cast<size_t>(*m_cfg.max_useless_records);
+         }
+         return default_max_useless_records<Botan::TLS::Policy>();
+      }
+
+      // `uut { session_ticket_lifetime: SECONDS }`; 0 = tickets do not expire.
+      std::chrono::seconds session_ticket_lifetime() const override {
+         if(m_cfg.session_ticket_lifetime.has_value()) {
+            return std::chrono::seconds(*m_cfg.session_ticket_lifetime);
+         }
+         return Botan::TLS::Policy::session_ticket_lifetime();
+      }
+
+      // `uut { minimum_record_size: N }`: TLS 1.3 records are padded until
+      // content, content type and padding come to N bytes (RFC 8446 5.4).
+      size_t record_padding_bytes(size_t plaintext_bytes) const override {
+         if(m_cfg.minimum_record_size.has_value()) {
+            const size_t minimum = *m_cfg.minimum_record_size;
+            return plaintext_bytes < minimum ? minimum - plaintext_bytes : 0;
+         }
+         return Botan::TLS::Policy::record_padding_bytes(plaintext_bytes);
+      }
+
+      // `uut { use_ecc_point_compression: true }`: TLS 1.2 only; TLS 1.3 has
+      // no compressed points and ignores it.
+      bool use_ecc_point_compression() const override {
+         return m_cfg.use_ecc_point_compression.value_or(Botan::TLS::Policy::use_ecc_point_compression());
+      }
+
+      // `uut { status_request: false }`: a client does not offer the
+      // status_request extension, and a server does not answer it.
+      bool support_cert_status_message() const override {
+         return m_cfg.status_request.value_or(Botan::TLS::Policy::support_cert_status_message());
+      }
+
       size_t dtls_default_mtu() const override { return m_cfg.mtu; }
 
       size_t dtls_initial_timeout() const override { return m_cfg.initial_timeout_ms; }
@@ -380,6 +443,10 @@ class Shim_Policy final : public Botan::TLS::Policy {
 
 #if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 13, 0)
       std::optional<size_t> dtls_maximum_retransmissions() const override {
+         // `uut { dtls_max_retransmissions: none }`: the timer never gives up.
+         if(m_cfg.dtls_max_retransmissions_none) {
+            return std::nullopt;
+         }
          if(m_cfg.dtls_max_retransmissions.has_value()) {
             return static_cast<size_t>(*m_cfg.dtls_max_retransmissions);
          }
@@ -770,6 +837,10 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
       }
 
       std::string psk_identity_hint(const std::string&, const std::string&) override {
+         // `uut { psk_identity_hint: none }`: a server with no hint to give.
+         if(m_cfg.psk_identity_hint_none) {
+            return "";
+         }
          return m_psk_identity.value_or("");
       }
 
@@ -840,6 +911,18 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
          }
          for(const auto& request : m_cfg.key_material) {
             if(request.connection != connection_index) continue;
+            if(request.kind == "exporter_unavailable") {
+               // `recv Exporter { unavailable: true }`: one byte back, 1 when
+               // the library refused to export and 0 when it exported.
+               uint8_t refused = 0;
+               try {
+                  m_channel->key_material_export(request.label, request.context.value_or(""), request.length);
+               } catch(const Botan::Invalid_State&) {
+                  refused = 1;
+               }
+               m_channel->send(&refused, 1);
+               continue;
+            }
             if(request.kind != "exporter" || !request.context.has_value()) {
                throw std::runtime_error("unsupported key_material request reached Botan connection");
             }
@@ -870,6 +953,11 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
          }
          m_app_bytes_received += data.size();
       }
+
+      // `uut { write_after_peer_close: N }`: the peer's close_notify ends its
+      // sending, not ours (RFC 8446 6.1). Returning false keeps the write
+      // side open; the connection loop then writes and closes.
+      bool tls_peer_closed_connection() override { return !m_cfg.write_after_peer_close.has_value(); }
 
       void tls_alert(Botan::TLS::Alert alert) override {
          // In TLS 1.3 user_canceled is a closure alert, whatever its level
@@ -1141,6 +1229,17 @@ void run_tls_connection(const ShimConfig& cfg,
             renegotiated = true;
             chan->renegotiate();
          }
+         // `uut { hello_request_after_app_data }`: the DTLS server, like the
+         // TLS one, asks for a renegotiation once application data has come
+         // in (HelloRequest, RFC 5246 7.4.1.1).
+         if(cfg.is_server() && cfg.hello_request_after_app_data && !renegotiated && callbacks->handshake_complete() &&
+            callbacks->app_bytes_received() > 0 && chan->is_active()) {
+            renegotiated = true;
+            if(cfg.require_client_cert_on_renegotiation) {
+               policy->reneg_client_cert = true;
+            }
+            chan->renegotiate(true);
+         }
          if(callbacks->got_close() || chan->is_closed()) {
             break;
          }
@@ -1193,6 +1292,16 @@ void run_tls_connection(const ShimConfig& cfg,
             chan->renegotiate(true);
          }
 
+         if(callbacks->got_close() && cfg.write_after_peer_close.has_value()) {
+            // One record per byte, so that the peer can count the records
+            // this side protects after it stopped reading.
+            for(uint32_t n = 0; n != *cfg.write_after_peer_close; ++n) {
+               const uint8_t byte = static_cast<uint8_t>('0' + n % 10);
+               chan->send(&byte, 1);
+            }
+            chan->close();
+            break;
+         }
          if(callbacks->handshake_complete() && cfg.app_data.mode == AppDataMode::ShimWrites &&
             !cfg.app_data.send.empty() && chan->is_active()) {
             chan->send(cfg.app_data.send);
@@ -1229,7 +1338,8 @@ int main(int argc, char* argv[]) {
    for(int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
       if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan"})" << std::endl;
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable","uut.max_useless_records","uut.session_ticket_lifetime","uut.status_request","uut.psk_identity_hint","uut.dtls_max_retransmissions","uut.verify_prefs","uut.write_after_peer_close","uut.use_ecc_point_compression","uut.minimum_record_size"]})"
+                   << std::endl;
          return 0;
       } else if(a == "-config" && i + 1 < argc) {
          config_path = argv[++i];
@@ -1264,6 +1374,19 @@ int main(int argc, char* argv[]) {
    if(cfg.records_per_traffic_key.has_value() && !has_records_per_traffic_key<Botan::TLS::Policy>) {
       plzn::report_unsupported("records_per_traffic_key", "this Botan build has no automatic KeyUpdate policy API");
    }
+   if((cfg.max_useless_records.has_value() || cfg.max_useless_records_none) &&
+      !has_max_useless_records<Botan::TLS::Policy>) {
+      plzn::report_unsupported("max_useless_records", "this Botan build has no useless-record limit in its policy");
+   }
+   if(cfg.write_after_peer_close.has_value() && (cfg.is_dtls() || cfg.min_version < 0x0304)) {
+      plzn::report_unsupported("write_after_peer_close",
+                               "only a TLS 1.3 connection stays open for writing after the peer's close_notify");
+   }
+#if BOTAN_VERSION_CODE < BOTAN_VERSION_CODE_FOR(3, 13, 0)
+   if(cfg.dtls_max_retransmissions_none) {
+      plzn::report_unsupported("dtls_max_retransmissions", "an unbounded retransmission timer needs Botan 3.13 or later");
+   }
+#endif
 #if BOTAN_VERSION_CODE < BOTAN_VERSION_CODE_FOR(3, 12, 0)
    if(cfg.extended_master_secret == "require") {
       plzn::report_unsupported("extended_master_secret", "requiring EMS needs Botan 3.12 or later");
@@ -1466,7 +1589,13 @@ int main(int argc, char* argv[]) {
    try {
       for(uint32_t i = 0; i <= cfg.resume_count; ++i) {
          const auto connection_cfg = cfg.for_connection(i);
-         run_tls_connection(connection_cfg, creds, sessions, rng, i);
+         // A connection with a configuration of its own (a session's `uut`
+         // block) gets credentials built from it. The session manager is the
+         // one thing every connection shares: what an earlier connection
+         // stored there meets this connection's policy.
+         const auto connection_creds =
+            i < cfg.connection_configs.size() ? std::make_shared<Shim_Credentials>(connection_cfg) : creds;
+         run_tls_connection(connection_cfg, connection_creds, sessions, rng, i);
          if(!g_fail_reason.empty()) {
             break;
          }

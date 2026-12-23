@@ -74,6 +74,11 @@ pub struct SessionBlock {
     /// session was resumed. This is an adversarial peer control for checking
     /// that a UUT client rejects a cross-version ServerHello.
     pub force_resume: bool,
+    /// The session's own `uut { ... }` block: the test's `uut` block with the
+    /// fields this session sets in place of the test's. The shim process is
+    /// the same for every session, so what it remembers from an earlier
+    /// connection meets the settings of this one.
+    pub uut: Option<UutBlock>,
     pub flow: Flow,
     pub expect: Expect,
     pub asserts: Vec<AssertLine>,
@@ -188,6 +193,9 @@ pub struct UutBlock {
     /// Whether the application gives the server it puts in a restarted
     /// association's place the ClientHello record the old server handed over.
     pub dtls_restart_handover: Option<bool>,
+    /// Feature-gated knobs (`schema::UUT_FEATURE_KNOBS`), in the order
+    /// written; a name appears once.
+    pub knobs: Vec<(String, crate::schema::KnobValue)>,
     /// D: the numeric literals written in the `curves` / `signing_prefs` /
     /// `verify_prefs` lists (their values are resolved at parse time; the
     /// named-constant lint still needs to see them).

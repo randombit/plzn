@@ -184,3 +184,91 @@ plzn tls "dtls12/alpn-client-resumption" {
   }
   xfail libressl "its DTLS client fails every abbreviated handshake with an internal error (transcript never freed)"
 }
+
+# A renegotiation in which ALPN is not offered again. The protocol belongs to
+# the connection and was settled by the first handshake: the second
+# ServerHello has no ALPN extension to answer, and the server still reports
+# "h2" when the renegotiation completes. A server that took the missing
+# extension for "no protocol" would fail `expect_alpn` there.
+#
+# No cookie exchange, so that OpenSSL and LibreSSL complete the renegotiation
+# (see dtls12/renegotiation).
+plzn tls "dtls12/alpn-server-kept-across-renegotiation" {
+  syntax 1.0
+  rfc 7301 section 3.1
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    alpn_select: "h2"
+    expect_alpn: "h2"
+    renegotiation: client
+    dtls_require_cookie: false
+  }
+  flow {
+    send ClientHello { +ext alpn = ["http/1.1", "h2"] }
+    recv ServerHello { ext alpn == "h2" }
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+    begin_renegotiation
+    send ClientHello
+    recv ServerHello { lacks_ext: alpn }
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# The client side: its renegotiation ClientHello does not offer ALPN, and it
+# still reports "h2" once the second handshake completes.
+plzn tls "dtls12/alpn-client-kept-across-renegotiation" {
+  syntax 1.0
+  rfc 7301 section 3.1
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [dtls12]
+    alpn_advertise: ["http/1.1", "h2"]
+    expect_alpn: "h2"
+    renegotiate_after_handshake: true
+  }
+  flow {
+    recv ClientHello { ext alpn == ["http/1.1", "h2"] }
+    send HelloVerifyRequest
+    recv ClientHello { ext alpn == ["http/1.1", "h2"] }
+    send ServerHello { +ext alpn = "h2" }
+    send Certificate
+    send ServerKeyExchange
+    send ServerHelloDone
+    recv ClientKeyExchange
+    recv ChangeCipherSpec
+    recv Finished
+    send ChangeCipherSpec
+    send Finished
+    send AppData
+    recv AppData
+    recv ClientHello { has_ext: renegotiation_info, lacks_ext: alpn }
+    send ServerHello
+    send Certificate
+    send ServerKeyExchange
+    send ServerHelloDone
+    recv ClientKeyExchange
+    recv ChangeCipherSpec
+    recv Finished
+    send ChangeCipherSpec
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

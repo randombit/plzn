@@ -118,8 +118,17 @@ pub trait TlsEndpoint {
     /// Probe: try to read for up to `millis` milliseconds. If
     /// data arrives (typically an alert), return Err with the
     /// alert. If the read times out (silence), return Ok.
-    /// Used for Bleichenbacher oracle detection.
+    /// This is the drain the runtime runs after a flow that succeeded, to
+    /// catch a deferred alert; what else a driver lets by here is its own
+    /// business (the runtime sorts the harmless leftovers from the rest).
     fn probe(&mut self, millis: u64) -> Result<(), TlsError>;
+    /// `wait N ms`: the peer must stay silent for that long. Anything it sent
+    /// that no step has read fails the step and is reported, an alert as the
+    /// alert. A driver whose `probe` is that strict already inherits it; the
+    /// DTLS 1.2 client's is not, so it has a `wait` of its own.
+    fn wait(&mut self, millis: u64) -> Result<(), TlsError> {
+        self.probe(millis)
+    }
     /// Write raw bytes directly to the transport, bypassing the
     /// TLS record layer entirely. Used for injecting malformed
     /// or crafted records.
@@ -382,11 +391,24 @@ pub trait TlsEndpoint {
     fn new_session_tickets_seen(&self) -> Option<u32> {
         None
     }
+    /// How many KeyUpdate messages this endpoint received over the flow, by
+    /// an explicit `recv KeyUpdate` or while another message was awaited --
+    /// `assert key_updates`. `None` for endpoints that have no KeyUpdate.
+    fn key_updates_received(&self) -> Option<u32> {
+        None
+    }
     /// How many application-data records (content type 23) this endpoint
     /// received over the flow -- `assert app_data_records == N`. Every
     /// endpoint that reads records counts them; `None` means the assert cannot
     /// be evaluated here.
     fn app_data_records_received(&self) -> Option<u32> {
+        None
+    }
+
+    /// The length fields of the application-data records read since the last
+    /// call -- `recv AppData { record_length: N }`. `None` where the endpoint
+    /// does not keep them (the DTLS drivers).
+    fn take_app_data_record_lengths(&mut self) -> Option<Vec<usize>> {
         None
     }
 }
@@ -411,6 +433,9 @@ impl TlsEndpoint for Tls12Client {
     }
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
+    }
+    fn take_app_data_record_lengths(&mut self) -> Option<Vec<usize>> {
+        Some(self.records.take_app_data_record_lengths())
     }
     fn do_handshake(&mut self) -> Result<(), TlsError> {
         Tls12Client::do_handshake(self)
@@ -643,6 +668,39 @@ pub(crate) fn capture_server_hello_field(
     }
 }
 
+impl Tls13Client {
+    /// `probe` and `wait`: read for `millis`, taking in the post-handshake
+    /// messages a TLS 1.3 server sends unasked (NewSessionTicket, KeyUpdate)
+    /// and failing on anything else. `surface_acks` makes a DTLS 1.3 ACK
+    /// count as anything else.
+    fn probe_for(&mut self, millis: u64, surface_acks: bool) -> Result<(), TlsError> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            let remaining = remaining.as_millis().max(1) as u64;
+            let result = if surface_acks {
+                self.records.probe_surfacing_acks(remaining)
+            } else {
+                self.records.probe(remaining)
+            };
+            while let Some(framed) = self.records.take_swallowed_nst() {
+                self.captured_nst = Some(decode_new_session_ticket_13_body(&framed[4..])?);
+            }
+            match result {
+                Err(RecordError::KeyUpdateReceived { framed }) => {
+                    let request = decode_key_update_body(&framed[4..])?;
+                    self.rotate_read_keys()?;
+                    self.key_update_response_pending |= request == 1;
+                }
+                other => return other.map_err(TlsError::from),
+            }
+        }
+    }
+}
+
 impl TlsEndpoint for Tls13Client {
     fn set_read_deadline(&mut self, deadline: Option<std::time::Instant>) -> Result<(), TlsError> {
         self.records
@@ -661,8 +719,14 @@ impl TlsEndpoint for Tls13Client {
     fn new_session_tickets_seen(&self) -> Option<u32> {
         Some(self.nst_seen + self.records.swallowed_nst_count())
     }
+    fn key_updates_received(&self) -> Option<u32> {
+        Some(self.key_updates_seen)
+    }
     fn app_data_records_received(&self) -> Option<u32> {
         Some(self.records.app_data_records_read())
+    }
+    fn take_app_data_record_lengths(&mut self) -> Option<Vec<usize>> {
+        Some(self.records.take_app_data_record_lengths())
     }
     fn captures(&self) -> Vec<(String, Vec<u8>)> {
         self.captures.clone()
@@ -743,25 +807,13 @@ impl TlsEndpoint for Tls13Client {
         Some(self.early_data_accepted)
     }
     fn probe(&mut self, millis: u64) -> Result<(), TlsError> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(millis);
-        loop {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                return Ok(());
-            }
-            let result = self.records.probe(remaining.as_millis().max(1) as u64);
-            while let Some(framed) = self.records.take_swallowed_nst() {
-                self.captured_nst = Some(decode_new_session_ticket_13_body(&framed[4..])?);
-            }
-            match result {
-                Err(RecordError::KeyUpdateReceived { framed }) => {
-                    let request = decode_key_update_body(&framed[4..])?;
-                    self.rotate_read_keys()?;
-                    self.key_update_response_pending |= request == 1;
-                }
-                other => return other.map_err(TlsError::from),
-            }
-        }
+        self.probe_for(millis, false)
+    }
+    /// On DTLS 1.3 an ACK is something the peer sent, and a `wait` that is
+    /// there to show it sent nothing has to see it. The drain after a flow
+    /// (`probe`) leaves ACKs to the record layer as every other read does.
+    fn wait(&mut self, millis: u64) -> Result<(), TlsError> {
+        self.probe_for(millis, true)
     }
     fn write_raw(&mut self, data: &[u8]) -> Result<(), TlsError> {
         self.records.write_raw(data).map_err(TlsError::from)
@@ -1621,6 +1673,10 @@ pub enum TlsError {
     /// The peer exhausted its DTLS retransmission budget. This is distinct
     /// from an ordinary EOF so `expect timeout` can pin the terminal outcome.
     Timeout,
+    /// A `wait` or an `expect silence` found that the peer had sent something
+    /// no step read; the text says what. It is the peer's behaviour and not a
+    /// harness fault, so it can satisfy an `xfail`.
+    NotSilent(String),
     /// A `recv X { field: ... }` matcher didn't match the decoded
     /// message. This is a driver-initiated abort — the peer didn't
     /// misbehave, the test author's expectation did.
@@ -1709,6 +1765,7 @@ impl std::fmt::Display for TlsError {
                 write!(f, "peer alert level={} description={}", level, description)
             }
             TlsError::Timeout => write!(f, "DTLS retransmission timeout expired"),
+            TlsError::NotSilent(what) => write!(f, "{}", what),
             TlsError::MatcherFailed {
                 message,
                 field,
@@ -2348,6 +2405,17 @@ impl Tls12Client {
     pub fn do_handshake_step(&mut self, step: &crate::ir::HandshakeStep) -> Result<(), TlsError> {
         use crate::ir::{HandshakeStep as HS, MessageKind as MK};
         self.ensure_init();
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Tls,
+            crate::tls::record::TlsVersion::Tls12,
+            true,
+            *step,
+        ) {
+            return Err(TlsError::Internal(
+                "unsupported handshake step for TLS 1.2 client",
+            ));
+        }
         match step {
             HS::Send(MK::ClientHello) => self.send_client_hello(),
             HS::Send(MK::Certificate) => self.send_client_certificate(),
@@ -4243,6 +4311,8 @@ pub struct Tls13Client {
     /// A KeyUpdate(update_requested) absorbed while reading application data
     /// is answered before our next application-data record (RFC 8446 4.6.3).
     key_update_response_pending: bool,
+    /// KeyUpdates received from the server (`assert key_updates`).
+    key_updates_seen: u32,
     /// recv_server_finished installed the server's application read keys (so
     /// half-RTT data can be read before our Finished); send_client_finished
     /// must then leave the read side alone -- a KeyUpdate may have rotated it.
@@ -4370,6 +4440,7 @@ impl Tls13Client {
             captured_nst: None,
             nst_seen: 0,
             key_update_response_pending: false,
+            key_updates_seen: 0,
             server_app_read_keys_installed: false,
             post_server_finished_digest: Vec::new(),
             credential_selected: false,
@@ -4549,6 +4620,17 @@ impl Tls13Client {
     pub fn do_handshake_step(&mut self, step: &crate::ir::HandshakeStep) -> Result<(), TlsError> {
         use crate::ir::{HandshakeStep as HS, MessageKind as MK};
         self.ensure_init();
+        // `lower` refuses the same steps by the same list.
+        if !crate::ir::driver_runs(
+            crate::ir::Protocol::Tls,
+            crate::tls::record::TlsVersion::Tls13,
+            true,
+            *step,
+        ) {
+            return Err(TlsError::Internal(
+                "unsupported handshake step for TLS 1.3 client",
+            ));
+        }
         match step {
             HS::Send(MK::ClientHello) => {
                 if self.hrr_requested_group.is_some() || self.hrr_cookie.is_some() {
@@ -4713,6 +4795,7 @@ impl Tls13Client {
         let keys = self.schedule.direction_keys(&new_secret, aead)?;
         self.records.install_read_keys(keys)?;
         self.schedule.server_ap_traffic_secret = Some(new_secret);
+        self.key_updates_seen += 1;
         Ok(())
     }
 
@@ -4869,6 +4952,7 @@ impl Tls13Client {
         let keys = self.schedule.direction_keys(&new_secret, aead)?;
         self.records.install_read_keys(keys)?;
         self.schedule.server_ap_traffic_secret = Some(new_secret);
+        self.key_updates_seen += 1;
         // update_requested: answer with a KeyUpdate of our own before the next
         // application-data record (an explicit `send KeyUpdate` also settles it).
         if request_update == 1 {
@@ -7280,6 +7364,19 @@ pub fn match_server_hello_field(
                 });
             }
         }
+        // Assert ServerHello.random does not end with these bytes: no
+        // downgrade sentinel from a server negotiating its highest version.
+        ("lacks_random_suffix", FieldValue::Bytes(want)) => {
+            if !want.is_empty() && sh.random.ends_with(want) {
+                let hex = |b: &[u8]| b.iter().map(|x| format!("{:02x}", x)).collect::<String>();
+                return Err(TlsError::MatcherFailed {
+                    message: "ServerHello",
+                    field: "lacks_random_suffix".into(),
+                    expected: format!("a random not ending in {}", hex(want)),
+                    observed: hex(&sh.random),
+                });
+            }
+        }
         // Assert an extension of the given IANA type is present in the ServerHello
         // (e.g. extended_master_secret 0x0017 per RFC 7627, or key_share 0x0033).
         ("has_ext", FieldValue::U16(want)) => {
@@ -7442,6 +7539,19 @@ pub fn match_client_hello_field(
         v.iter().map(|b| format!("{:02x}", b)).collect()
     }
     match (m.field.as_str(), &m.value) {
+        // Every handshake record that carried the message has this version in
+        // its header (RFC 8446 5.1: 0x0301 is allowed for an initial
+        // ClientHello, 0x0303 is required for a second one).
+        ("record_version", FieldValue::U16(want)) => {
+            if ch.record_versions.is_empty() || ch.record_versions.iter().any(|v| v != want) {
+                return Err(TlsError::MatcherFailed {
+                    message: "ClientHello",
+                    field: "record_version".into(),
+                    expected: format!("0x{:04x} on every record", want),
+                    observed: fmt_u16_list(&ch.record_versions),
+                });
+            }
+        }
         ("legacy_version", FieldValue::U16(want)) => {
             if ch.legacy_version != *want {
                 return Err(TlsError::MatcherFailed {
@@ -8860,6 +8970,7 @@ mod client_hello_matcher_tests {
             cipher_suites: vec![0x1301, 0x1302, 0xc02f],
             compression_methods: vec![0x00],
             extensions: Vec::new(),
+            record_versions: Vec::new(),
         }
     }
 
@@ -8869,6 +8980,19 @@ mod client_hello_matcher_tests {
             value,
             span: Span::dummy(),
         }
+    }
+
+    #[test]
+    fn record_version_matcher_needs_every_record_to_agree() {
+        let want = m("record_version", FieldValue::U16(0x0301));
+        let mut hello = ch();
+        // No record seen is not a match: the matcher would prove nothing.
+        assert!(match_client_hello_field(&hello, &want).is_err());
+        hello.record_versions = vec![0x0301, 0x0301];
+        assert!(match_client_hello_field(&hello, &want).is_ok());
+        hello.record_versions = vec![0x0301, 0x0303];
+        let err = match_client_hello_field(&hello, &want).unwrap_err();
+        assert!(format!("{err}").contains("[0x0301, 0x0303]"), "{err}");
     }
 
     #[test]

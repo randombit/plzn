@@ -1,8 +1,19 @@
+# A flight that arrives again after the handshake has moved past it must not
+# disturb the handshake. Each case delays a copy of one flight until its
+# answer has been read, and then waits: the UUT has nothing to say to it,
+# with the two exceptions below, and the handshake or the association goes
+# on as if it had not come.
+
+# The first ClientHello, after the cookie exchange it began. The server's
+# flight is out and it is waiting for the client's second one. Most servers
+# say nothing. RFC 6347 4.2.4 lets a server take any duplicate for a sign that
+# its flight was lost and send that again, which is the sibling case.
 plzn tls "dtls12/server-ignores-stale-initial-client-hello-after-cookie-exchange" {
   syntax 1.0
   rfc 6347 section 4.2.4
   chain: [ecdsa_p256]
   uut server { versions: [dtls12] }
+  skip botan "answers with a replay of its flight; see dtls12/server-replays-flight-for-stale-initial-client-hello-after-cookie-exchange"
   flow {
     send ClientHello
     hold_retransmit
@@ -13,6 +24,43 @@ plzn tls "dtls12/server-ignores-stale-initial-client-hello-after-cookie-exchange
     recv ServerKeyExchange
     recv ServerHelloDone
     release_flight
+    wait 200ms
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# Botan's side of the case above. Past the cookie exchange and short of
+# Finished, a complete ClientHello older than the one it expects is a
+# retransmission to it, whichever of the two ClientHellos it repeats, and the
+# answer is one replay of the ServerHello flight. It says nothing more, and
+# the handshake completes on the flight it sent first.
+plzn tls "dtls12/server-replays-flight-for-stale-initial-client-hello-after-cookie-exchange" {
+  syntax 1.0
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut server { versions: [dtls12] }
+  skip openssl "stays silent; see dtls12/server-ignores-stale-initial-client-hello-after-cookie-exchange"
+  skip libressl "stays silent; see dtls12/server-ignores-stale-initial-client-hello-after-cookie-exchange"
+  skip boringssl "stays silent; see dtls12/server-ignores-stale-initial-client-hello-after-cookie-exchange"
+  skip gnutls "stays silent; see dtls12/server-ignores-stale-initial-client-hello-after-cookie-exchange"
+  flow {
+    send ClientHello
+    hold_retransmit
+    recv HelloVerifyRequest
+    send ClientHello
+    recv ServerHello
+    recv Certificate
+    recv ServerKeyExchange
+    recv ServerHelloDone
+    release_flight
+    expect_retransmit
     wait 200ms
     send ClientKeyExchange
     send ChangeCipherSpec
@@ -108,7 +156,12 @@ plzn tls "dtls12/client-ignores-stale-server-handshake-after-server-finished" {
   expect ok
 }
 
-plzn tls "dtls12/server-ignores-stale-client-finished-after-application-data" {
+# The one stale flight that is owed an answer. The server sent the last flight
+# of the handshake, and RFC 6347 4.2.4 has it answer a retransmission of the
+# client's last flight with a retransmission of its own, application data
+# having flowed or not: the client that retransmits has not seen it. It
+# answers once, and the association carries on.
+plzn tls "dtls12/server-answers-stale-client-finished-after-application-data" {
   syntax 1.0
   rfc 6347 section 4.2.4
   chain: [ecdsa_p256]
@@ -130,6 +183,7 @@ plzn tls "dtls12/server-ignores-stale-client-finished-after-application-data" {
     send AppData
     recv AppData
     release_flight
+    expect_retransmit
     wait 200ms
     send AppData
     recv AppData

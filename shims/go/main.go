@@ -225,7 +225,7 @@ func run(args []string) int {
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--plzn-shim-info":
-			fmt.Println(`{"protocol":"plzn-shim","protocol_version":1,"name":"go","expectations":"go-expectations.json"}`)
+			fmt.Println(`{"protocol":"plzn-shim","protocol_version":1,"name":"go","expectations":"go-expectations.json","features":["exporter_unavailable"]}`)
 			return 0
 		case (args[i] == "-config" || args[i] == "--config") && i+1 < len(args):
 			i++
@@ -655,6 +655,17 @@ func runConnection(cfg *config, tlsCfg *tls.Config, connectionIndex uint32) erro
 			if err != nil {
 				return fail(resultLocalError, "export keying material: %v", err)
 			}
+		case "exporter_unavailable":
+			// `recv Exporter { unavailable: true }`: one byte back, 1 when
+			// the library refused to export and 0 when it exported.
+			var context []byte
+			if request.Context != nil {
+				context = []byte(*request.Context)
+			}
+			material = []byte{1}
+			if _, exportErr := state.ExportKeyingMaterial(request.Label, context, int(request.Length)); exportErr == nil {
+				material = []byte{0}
+			}
 		case "tls_unique", "tls_unique_unavailable":
 			if request.Kind == "tls_unique_unavailable" {
 				if len(state.TLSUnique) != 0 {
@@ -693,8 +704,17 @@ func preserveTLSAlert(raw net.Conn) {
 		return
 	}
 	_ = tcp.CloseWrite()
-	_ = tcp.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
-	_, _ = io.Copy(io.Discard, tcp)
+	// Drain until the peer has been quiet for a moment, or has closed. One
+	// fixed deadline is too short for a peer that is still writing a long
+	// run of records on a loaded machine: it would be reset in the middle,
+	// and lose the alert it had not read yet.
+	buf := make([]byte, 16384)
+	for limit := time.Now().Add(5 * time.Second); time.Now().Before(limit); {
+		_ = tcp.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		if _, err := tcp.Read(buf); err != nil {
+			return
+		}
+	}
 }
 
 func checkExpectations(cfg *config, state tls.ConnectionState) error {

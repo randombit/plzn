@@ -1860,6 +1860,10 @@ pub struct ClientHelloDecoded {
     pub cipher_suites: Vec<u16>,
     pub compression_methods: Vec<u8>,
     pub extensions: Vec<Extension>,
+    /// The version field of each handshake record that carried the message,
+    /// in order. The driver fills it in after decoding; the body alone does
+    /// not say (`recv ClientHello { record_version: ... }`).
+    pub record_versions: Vec<u16>,
 }
 
 pub fn decode_client_hello_body(body: &[u8]) -> Result<ClientHelloDecoded, CodecError> {
@@ -1890,6 +1894,7 @@ pub fn decode_client_hello_body(body: &[u8]) -> Result<ClientHelloDecoded, Codec
         cipher_suites,
         compression_methods,
         extensions,
+        record_versions: Vec::new(),
     })
 }
 
