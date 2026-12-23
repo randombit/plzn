@@ -1,0 +1,148 @@
+# A client offering DTLS 1.3 and 1.2 meets a server that only speaks DTLS 1.2, and
+# learns so from the HelloVerifyRequest. A stray datagram ahead of that message
+# must be discarded (RFC 9147 4.5.2, RFC 6347 4.1.2.7) without taking the real one
+# down with it. An implementation that replays what it received so far into a
+# DTLS 1.2 state machine has to keep the datagram boundaries for that: a stray
+# joined to the HelloVerifyRequest swallows it. The server does not retransmit a
+# HelloVerifyRequest, so the client that lost it this way has to be the one to
+# recover. The first case, without a stray, is the control.
+
+plzn tls "dtls13/downgrading-client-stray-record/none-before-hello-verify-request" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  rfc 6347 section 4.1.2.7
+  chain: [ecdsa_p256]
+  uut client { versions: [dtls12, dtls13] }
+  flow {
+    recv ClientHello
+    send HelloVerifyRequest
+    recv ClientHello
+    send ServerHello
+    send Certificate
+    send ServerKeyExchange
+    send ServerHelloDone
+    recv ClientKeyExchange
+    recv ChangeCipherSpec
+    recv Finished
+    send ChangeCipherSpec
+    send Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/downgrading-client-stray-record/ciphertext-without-keys-before-hello-verify-request" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  rfc 6347 section 4.1.2.7
+  chain: [ecdsa_p256]
+  uut client { versions: [dtls12, dtls13] }
+  flow {
+    recv ClientHello
+    # A unified-header record (16-bit sequence number, explicit length) that no
+    # key exists for yet.
+    send raw "2f 0102 0010 00112233445566778899aabbccddeeff"
+    send HelloVerifyRequest
+    recv ClientHello
+    send ServerHello
+    send Certificate
+    send ServerKeyExchange
+    send ServerHelloDone
+    recv ClientKeyExchange
+    recv ChangeCipherSpec
+    recv Finished
+    send ChangeCipherSpec
+    send Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/downgrading-client-stray-record/truncated-record-before-hello-verify-request" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  rfc 6347 section 4.1.2.7
+  chain: [ecdsa_p256]
+  uut client { versions: [dtls12, dtls13] }
+  flow {
+    recv ClientHello
+    # A record header claiming 256 bytes in a datagram that carries two.
+    send raw "16 fefd 0000 ffffffffffff 0100 0102"
+    send HelloVerifyRequest
+    recv ClientHello
+    send ServerHello
+    send Certificate
+    send ServerKeyExchange
+    send ServerHelloDone
+    recv ClientKeyExchange
+    recv ChangeCipherSpec
+    recv Finished
+    send ChangeCipherSpec
+    send Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/downgrading-client-stray-record/short-datagram-before-hello-verify-request" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  rfc 6347 section 4.1.2.7
+  chain: [ecdsa_p256]
+  uut client { versions: [dtls12, dtls13] }
+  flow {
+    recv ClientHello
+    # Three bytes: not even a record header.
+    send raw "16 fefd"
+    send HelloVerifyRequest
+    recv ClientHello
+    send ServerHello
+    send Certificate
+    send ServerKeyExchange
+    send ServerHelloDone
+    recv ClientKeyExchange
+    recv ChangeCipherSpec
+    recv Finished
+    send ChangeCipherSpec
+    send Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}
+
+plzn tls "dtls13/downgrading-client-stray-record/epoch-1-app-data-before-hello-verify-request" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  rfc 6347 section 4.1.2.7
+  chain: [ecdsa_p256]
+  uut client { versions: [dtls12, dtls13] }
+  flow {
+    recv ClientHello
+    # A protected-looking DTLS 1.2 application-data record: what an earlier
+    # association on the same 5-tuple leaves in flight.
+    send raw "17 fefd 0001 000000000001 0010 00112233445566778899aabbccddeeff"
+    send HelloVerifyRequest
+    recv ClientHello
+    send ServerHello
+    send Certificate
+    send ServerKeyExchange
+    send ServerHelloDone
+    recv ClientKeyExchange
+    recv ChangeCipherSpec
+    recv Finished
+    send ChangeCipherSpec
+    send Finished
+    send AppData
+    recv AppData
+    wait 50ms
+  }
+  expect ok
+}

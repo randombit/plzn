@@ -1,0 +1,223 @@
+# The shim SERVER counterpart of dtls13_stray_records_to_client.plzn (RFC 9147
+# 4.5.2). A HelloRetryRequest keeps the handshake in the clear for one more round
+# trip, and each case puts one stray datagram ahead of the second ClientHello,
+# while the server has no keys. The first case instead makes the stray the very
+# first datagram the server sees, as after a restart that lost the association
+# its peer is still using.
+
+plzn tls "dtls13/stray-record-to-server/epoch-1-app-data-before-first-client-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut server { versions: [dtls13] }
+  flow {
+    send raw "17 fefd 0001 000000000001 0010 00112233445566778899aabbccddeeff"
+    send ClientHello
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-server/epoch-1-app-data-before-second-client-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [hrr] }
+  flow {
+    send ClientHello { +ext key_share = raw "0000" }
+    recv HelloRetryRequest
+    # A protected-looking DTLS 1.2 application-data record: what an earlier
+    # association on the same 5-tuple leaves in flight.
+    send raw "17 fefd 0001 000000000001 0010 00112233445566778899aabbccddeeff"
+    send ClientHello
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-server/epoch-1-handshake-before-second-client-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [hrr] }
+  flow {
+    send ClientHello { +ext key_share = raw "0000" }
+    recv HelloRetryRequest
+    # A DTLS 1.2 style handshake record from an epoch that has no keys.
+    send raw "16 fefd 0001 000000000001 0010 00112233445566778899aabbccddeeff"
+    send ClientHello
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-server/unknown-content-type-before-second-client-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [hrr] }
+  flow {
+    send ClientHello { +ext key_share = raw "0000" }
+    recv HelloRetryRequest
+    # Content type 99. RFC 9147 4.1: "the record MUST be rejected as if it had
+    # failed deprotection".
+    send raw "63 fefd 0000 ffffffffffff 0010 00112233445566778899aabbccddeeff"
+    send ClientHello
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+  expect alert fatal/unexpected_message if boringssl
+}
+
+plzn tls "dtls13/stray-record-to-server/record-version-tls-before-second-client-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [hrr] }
+  flow {
+    send ClientHello { +ext key_share = raw "0000" }
+    recv HelloRetryRequest
+    # A TLS-looking version {3, 3} in a DTLS record header.
+    send raw "16 0303 0000 ffffffffffff 0010 00112233445566778899aabbccddeeff"
+    send ClientHello
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-server/empty-handshake-record-before-second-client-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut server { versions: [dtls13] }
+  skip boringssl "makes no further progress in the handshake after an empty handshake record"
+  peer { capabilities: [hrr] }
+  flow {
+    send ClientHello { +ext key_share = raw "0000" }
+    recv HelloRetryRequest
+    # A zero-length handshake record.
+    send raw "16 fefd 0000 ffffffffffff 0000"
+    send ClientHello
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-server/ciphertext-without-keys-before-second-client-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [hrr] }
+  flow {
+    send ClientHello { +ext key_share = raw "0000" }
+    recv HelloRetryRequest
+    # A unified-header record (16-bit sequence number, explicit length) that no
+    # key exists for yet.
+    send raw "2f 0102 0010 00112233445566778899aabbccddeeff"
+    send ClientHello
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-server/truncated-record-before-second-client-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [hrr] }
+  flow {
+    send ClientHello { +ext key_share = raw "0000" }
+    recv HelloRetryRequest
+    # A record header claiming 256 bytes in a datagram that carries two.
+    send raw "16 fefd 0000 ffffffffffff 0100 0102"
+    send ClientHello
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "dtls13/stray-record-to-server/short-datagram-before-second-client-hello" {
+  syntax 1.0
+  rfc 9147 section 4.5.2
+  chain: [default]
+  uut server { versions: [dtls13] }
+  peer { capabilities: [hrr] }
+  flow {
+    send ClientHello { +ext key_share = raw "0000" }
+    recv HelloRetryRequest
+    # Three bytes: not even a record header.
+    send raw "16 fefd"
+    send ClientHello
+    recv ServerHello
+    recv EncryptedExtensions
+    recv Certificate
+    recv CertificateVerify
+    recv Finished
+    send Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
