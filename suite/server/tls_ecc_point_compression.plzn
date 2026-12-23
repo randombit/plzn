@@ -1,0 +1,44 @@
+# Policy::use_ecc_point_compression makes Botan prefer compressed elliptic
+# curve points in TLS 1.2: its ec_point_formats extension lists
+# ansiX962_compressed_prime ahead of uncompressed, and its ECDHE share is
+# sent compressed to a peer that lists the format.
+
+# A server with the policy, and a client that takes compressed points.
+plzn tls "server/ecc-point-compression/tls12-prefers-compressed-points" {
+  syntax 1.3
+  rfc 8422 section 5.1.2
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    curves: [secp256r1]
+    use_ecc_point_compression: true
+  }
+  flow handshake {
+    send ClientHello { +ext ec_point_formats = [1, 0] }
+    recv ServerHello { ext ec_point_formats == raw "020100" }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# TLS 1.3 has no compressed points (RFC 8446 4.2.8.2) and no
+# ec_point_formats extension. The policy changes nothing there, and the
+# handshake has to complete all the same.
+plzn tls "server/ecc-point-compression/tls13-ignores-the-policy" {
+  syntax 1.3
+  rfc 8446 section 4.2.8.2
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls13]
+    curves: [secp256r1]
+    use_ecc_point_compression: true
+  }
+  peer { capabilities: [secp256r1] }
+  flow handshake {
+    recv ServerHello { key_share_group: secp256r1, lacks_ext: ec_point_formats }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

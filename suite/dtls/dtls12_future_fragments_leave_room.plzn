@@ -1,0 +1,76 @@
+# One byte each of eight ClientHellos at sequences 1 to 8, every one declared
+# at the largest handshake message the policy takes. What reassembly sets
+# aside for them must not leave too little for the ClientHello at sequence 0.
+plzn tls "dtls12/future-fragments-leave-room/for-the-client-hello" {
+  syntax 1.2
+  rfc 6347 section 4.2.3
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: true
+  }
+  flow {
+    send raw "16 fefd 0000 000000000021 000d" + "01 00ffff 0001 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000022 000d" + "01 00ffff 0002 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000023 000d" + "01 00ffff 0003 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000024 000d" + "01 00ffff 0004 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000025 000d" + "01 00ffff 0005 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000026 000d" + "01 00ffff 0006 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000027 000d" + "01 00ffff 0007 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000028 000d" + "01 00ffff 0008 000000 000001" + "42"
+    expect silence
+    send ClientHello
+    recv HelloVerifyRequest { message_seq: 0 }
+    send ClientHello
+    recv ServerHello { message_seq: 1 }
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# The same once the server has sent its flight, when it does keep what is
+# ahead: it waits for the ClientKeyExchange at sequence 2, and one byte each
+# of eight messages at sequences 4 to 11 arrives first, every one declared
+# at the largest handshake message the policy takes. Together they claim
+# twice what reassembly may hold for a whole handshake. What it sets aside
+# for messages ahead of the one it waits for must leave room for that one.
+plzn tls "dtls12/future-fragments-leave-room/for-the-client-key-exchange" {
+  syntax 1.2
+  rfc 6347 section 4.2.3
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: true
+  }
+  flow {
+    send ClientHello
+    recv HelloVerifyRequest { message_seq: 0 }
+    send ClientHello
+    recv ServerHello { message_seq: 1 }
+    recv ServerHelloDone
+    send raw "16 fefd 0000 000000000021 000d" + "0b 010000 0004 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000022 000d" + "0b 010000 0005 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000023 000d" + "0b 010000 0006 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000024 000d" + "0b 010000 0007 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000025 000d" + "0b 010000 0008 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000026 000d" + "0b 010000 0009 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000027 000d" + "0b 010000 000a 000000 000001" + "42"
+    send raw "16 fefd 0000 000000000028 000d" + "0b 010000 000b 000000 000001" + "42"
+    expect silence
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

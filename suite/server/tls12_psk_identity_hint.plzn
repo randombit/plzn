@@ -1,0 +1,62 @@
+# RFC 4279 section 2: with a plain PSK key exchange the ServerKeyExchange
+# carries the identity hint and nothing else, and a server with no hint to
+# give omits the message. The ServerHelloDone follows the ServerHello
+# directly, and the handshake completes on the pre-shared key.
+plzn tls "server/tls12-psk/no-server-key-exchange-without-an-identity-hint" {
+  syntax 1.3
+  rfc 4279 section 2
+  chain: []
+  uut server {
+    versions: [tls12]
+    cipher_suites: [PSK_WITH_AES_128_GCM_SHA256]
+    psk_identity_hint: none
+  }
+  psk {
+    identity: "plzn-psk-id"
+    secret: "6f6c6f6c6f6c6f6c"
+  }
+  flow {
+    send ClientHello
+    recv ServerHello { cipher_suite: PSK_WITH_AES_128_GCM_SHA256 }
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# The same server with a hint: the ServerKeyExchange is there to carry it.
+plzn tls "server/tls12-psk/server-key-exchange-carries-the-identity-hint" {
+  syntax 1.3
+  rfc 4279 section 2
+  chain: []
+  uut server {
+    versions: [tls12]
+    cipher_suites: [PSK_WITH_AES_128_GCM_SHA256]
+  }
+  psk {
+    identity: "plzn-psk-id"
+    secret: "6f6c6f6c6f6c6f6c"
+  }
+  skip openssl "this shim configures no identity hint"
+  skip gnutls "this shim configures no identity hint"
+  flow {
+    send ClientHello
+    recv ServerHello { cipher_suite: PSK_WITH_AES_128_GCM_SHA256 }
+    recv ServerKeyExchange
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
