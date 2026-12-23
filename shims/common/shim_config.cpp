@@ -156,6 +156,7 @@ ShimConfig ShimConfig::from_json(const JsonValue& root) {
       c.credentials.cert_file = cr->string_or("cert_file", "");
       c.credentials.key_file = cr->string_or("key_file", "");
       c.credentials.trust_file = cr->string_or("trust_file", "");
+      c.credentials.peer_spki_hex = string_array(*cr, "peer_spki_hex");
       c.credentials.ocsp_file = cr->string_or("ocsp_file", "");
       c.credentials.second_cert_file = cr->string_or("second_cert_file", "");
       c.credentials.second_key_file = cr->string_or("second_key_file", "");
@@ -374,6 +375,8 @@ ShimConfig ShimConfig::from_json(const JsonValue& root) {
       c.write_after_peer_close = count("write_after_peer_close");
       c.use_ecc_point_compression = opt_bool(*u, "use_ecc_point_compression");
       c.minimum_record_size = count("minimum_record_size");
+      c.default_cipher_suites = u->bool_or("default_cipher_suites", false);
+      c.dtls_deferred_timers = u->bool_or("dtls_deferred_timers", false);
    }
    c.extended_master_secret = opt_string(root, "extended_master_secret");
    c.encrypt_then_mac = opt_bool(root, "encrypt_then_mac");

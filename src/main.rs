@@ -2062,15 +2062,23 @@ fn resolve_program_chains(
     match program.subject {
         Subject::Client => {
             program.server_chains = server_chains.clone();
+            // A verifying shim client needs the resolved server certificates
+            // as trust anchors, including when the test overrides --cert.
+            program.shim_server_chains = server_files;
             match server_chains.first() {
                 Some(c) => {
                     program.cert_der = Some(c.cert_der.clone());
                     program.private_key_der = Some(c.key_der.clone());
                 }
+                None if program.version == plzn::tls::record::TlsVersion::Tls13 => {
+                    // TLS 1.3 suites do not imply an authentication method.
+                    // A declined PSK must never expose a placeholder certificate.
+                    program.cert_der = None;
+                    program.private_key_der = None;
+                }
                 None => {
-                    // `chain: []`: the server never presents a certificate, but
-                    // its constructors want a key; the run default stands in and
-                    // the ChainKeys filter below keeps every certificate suite out.
+                    // The legacy constructors require a key. ChainKeys below
+                    // excludes every suite that could actually use it.
                     let (_, c) = store.get(store.default)?;
                     program.cert_der = Some(c.cert_der);
                     program.private_key_der = Some(c.key_der);
@@ -2699,6 +2707,12 @@ fn missing_shim_feature(
         return Some(
             "recv Exporter { unavailable: true }: this shim cannot report a refused export".into(),
         );
+    }
+    if program.uut.as_ref().is_some_and(|u| u.verify_peer)
+        && program.peer_can_use_raw_key()
+        && !shim.has_feature("verify_raw_public_key")
+    {
+        return Some("verify_peer requires raw public key pinning on this connection".into());
     }
     let knobs = program.uut.as_ref().map(|uut| uut.knobs.as_slice());
     for (name, value) in knobs.unwrap_or_default() {

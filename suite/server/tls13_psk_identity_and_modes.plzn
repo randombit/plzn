@@ -55,8 +55,7 @@ plzn tls "server/tls13-psk-modes-ignore-unknown-values" {
   expect ok
 }
 
-# RFC 8446 4.2.9: psk_dhe_ke requires a key_share; without supported_groups
-# and key_share only psk_ke would remain, which servers need not support.
+# Offer only psk_dhe_ke so the server cannot fall back to psk_ke.
 plzn tls "server/tls13-psk-dhe-ke-without-key-share" {
   syntax 1.0
   rfc 8446 section 4.2.9
@@ -68,6 +67,7 @@ plzn tls "server/tls13-psk-dhe-ke-without-key-share" {
   uut server { versions: [tls13] }
   flow handshake {
     send ClientHello {
+      +ext psk_key_exchange_modes = [psk_dhe_ke]
       -ext key_share
       -ext supported_groups
     }

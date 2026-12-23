@@ -789,6 +789,28 @@ fn lower_with_binding(
         }
     }
 
+    for (name, value) in &uut.knobs {
+        match name.as_str() {
+            "default_cipher_suites"
+                if matches!(value, crate::schema::KnobValue::Bool(true))
+                    && !uut.cipher_suites.is_empty() =>
+            {
+                errors.push(LowerError {
+                    span: uut.span,
+                    message:
+                        "`default_cipher_suites: true` conflicts with explicit `cipher_suites`"
+                            .into(),
+                });
+            }
+            "dtls_deferred_timers" if protocol != ir::Protocol::Dtls => {
+                errors.push(LowerError {
+                    span: uut.span,
+                    message: "`dtls_deferred_timers` requires DTLS".into(),
+                });
+            }
+            _ => {}
+        }
+    }
     if uut.key_update && version != TlsVersion::Tls13 {
         errors.push(LowerError {
             span: uut.span,
@@ -2961,6 +2983,25 @@ fn lower_with_binding(
                     }),
                 }
             }
+            AssertKind::Eq { path, value }
+                if path.parts.len() == 1 && path.parts[0].name == "compatibility_ccs" =>
+            {
+                match value {
+                    _ if version != TlsVersion::Tls13 || protocol != ir::Protocol::Tls => errors
+                        .push(LowerError {
+                            span: a.span,
+                            message: "`assert compatibility_ccs == N` requires TLS 1.3".into(),
+                        }),
+                    ast::FieldValue::Int(n) if (0..=u32::MAX as i64).contains(&n.value) => {
+                        asserts.push(ir::Assert::CompatibilityCcs(n.value as u32))
+                    }
+                    _ => errors.push(LowerError {
+                        span: a.span,
+                        message: "`assert compatibility_ccs == N` takes a non-negative count"
+                            .into(),
+                    }),
+                }
+            }
             // `assert key_updates == N`: the KeyUpdates the peer sent over the
             // flow, counted wherever they were read.
             AssertKind::Eq { path, value }
@@ -2997,6 +3038,30 @@ fn lower_with_binding(
                     _ => errors.push(LowerError {
                         span: a.span,
                         message: "`assert app_data_records == N` takes a non-negative count".into(),
+                    }),
+                }
+            }
+            AssertKind::Eq { path, value }
+                if path.parts.len() == 1 && path.parts[0].name == "certificate_requested" =>
+            {
+                match value {
+                    _ if subject != Subject::Server
+                        || protocol != ir::Protocol::Tls
+                        || !version.is_legacy() =>
+                    {
+                        errors.push(LowerError {
+                            span: a.span,
+                            message:
+                                "`assert certificate_requested` requires a TLS 1.0-1.2 `uut server`"
+                                    .into(),
+                        })
+                    }
+                    ast::FieldValue::Ident(v) if matches!(v.name.as_str(), "true" | "false") => {
+                        asserts.push(ir::Assert::CertificateRequested(v.name == "true"))
+                    }
+                    _ => errors.push(LowerError {
+                        span: a.span,
+                        message: "`assert certificate_requested` takes `true` or `false`".into(),
                     }),
                 }
             }
@@ -3084,7 +3149,7 @@ fn lower_with_binding(
             AssertKind::Eq { .. } => {
                 errors.push(LowerError {
                     span: a.span,
-                    message: "unsupported equality assertion; available paths are `new_session_tickets`, `key_updates`, `app_data_records`, `resumed`, `negotiated.cipher`, and `negotiated.early_data_accepted`".into(),
+                    message: "unsupported equality assertion; available paths are `new_session_tickets`, `key_updates`, `compatibility_ccs`, `certificate_requested`, `app_data_records`, `resumed`, `negotiated.cipher`, and `negotiated.early_data_accepted`".into(),
                 });
             }
         }

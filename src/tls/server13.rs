@@ -46,8 +46,8 @@ use crate::transport::UutTransport;
 const TICKET_MAGIC: &[u8] = b"plzn13";
 
 pub struct Tls13ServerConfig {
-    pub cert_der: Vec<u8>,
-    pub private_key_der: Vec<u8>,
+    pub cert_der: Option<Vec<u8>>,
+    pub private_key_der: Option<Vec<u8>>,
     /// A: every chain this server holds (`chain:`), in preference order;
     /// `cert_der` / `private_key_der` are the initially selected one. With two
     /// or more, the ClientHello picks (`tls::chains`).
@@ -107,7 +107,7 @@ pub struct Tls13Server {
     records: RecordLayer,
     transcript: TranscriptHash,
     schedule: Tls13KeySchedule,
-    private_key: PrivateKey,
+    private_key: Option<PrivateKey>,
     /// A: the parsed keys of `cfg.chains` (empty unless several chains).
     chain_keys: Vec<PrivateKey>,
 
@@ -285,8 +285,10 @@ impl Tls13Server {
     ) -> Self {
         let chain_keys =
             crate::tls::chains::parse_chain_keys(&cfg.chains).expect("valid chain keys");
-        let private_key = chain_keys.first().cloned().unwrap_or_else(|| {
-            PrivateKey::from_pkcs8_der(&cfg.private_key_der).expect("valid private key PKCS#8 DER")
+        let private_key = chain_keys.first().cloned().or_else(|| {
+            cfg.private_key_der
+                .as_deref()
+                .map(|der| PrivateKey::from_pkcs8_der(der).expect("valid private key PKCS#8 DER"))
         });
         Self {
             cfg,
@@ -1766,13 +1768,19 @@ impl Tls13Server {
     /// the first chain only).
     fn select_chain(&mut self, idx: usize) -> Result<(), TlsError> {
         let chain = self.cfg.chains[idx].clone();
-        self.private_key = self.chain_keys[idx].clone();
-        self.cfg.cert_der = chain.cert_der;
-        self.cfg.private_key_der = chain.key_der;
+        self.private_key = Some(self.chain_keys[idx].clone());
+        self.cfg.cert_der = Some(chain.cert_der);
+        self.cfg.private_key_der = Some(chain.key_der);
         if idx != 0 {
             self.cfg.extra_chain_der.clear();
         }
         Ok(())
+    }
+
+    fn server_certificate(&self) -> Result<&[u8], TlsError> {
+        self.cfg.cert_der.as_deref().ok_or(TlsError::Internal(
+            "cannot send Certificate with chain: [] (no PSK selected)",
+        ))
     }
 
     fn send_certificate(&mut self) -> Result<(), TlsError> {
@@ -1792,15 +1800,14 @@ impl Tls13Server {
             .unwrap_or(self.negotiated_server_cert_type);
         // Present the leaf followed by any configured intermediates so the peer
         // can build a path to a trusted root.
+        let leaf = self.server_certificate()?;
         let rpk_leaf = if wire_certificate_type == crate::tls::codec::CERT_TYPE_RAW_PUBLIC_KEY {
-            Some(crate::tls::crypto::certificate_spki_der(
-                &self.cfg.cert_der,
-            )?)
+            Some(crate::tls::crypto::certificate_spki_der(leaf)?)
         } else {
             None
         };
         let mut chain: Vec<&[u8]> = Vec::with_capacity(1 + self.cfg.extra_chain_der.len());
-        chain.push(rpk_leaf.as_deref().unwrap_or(&self.cfg.cert_der));
+        chain.push(rpk_leaf.as_deref().unwrap_or(leaf));
         if rpk_leaf.is_none() {
             for c in &self.cfg.extra_chain_der {
                 chain.push(c);
@@ -1899,7 +1906,7 @@ impl Tls13Server {
         });
         let mut chain: Vec<&[u8]> = Vec::with_capacity(1 + self.cfg.extra_chain_der.len());
         if !none {
-            chain.push(&self.cfg.cert_der);
+            chain.push(self.server_certificate()?);
             for cert in &self.cfg.extra_chain_der {
                 chain.push(cert);
             }
@@ -1980,16 +1987,17 @@ impl Tls13Server {
         // A label the key can produce also picks the signing scheme; a known
         // scheme it cannot (another curve's or ML-DSA parameter set's)
         // relabels a signature made with the key's own scheme.
+        let private_key = self.private_key.as_ref().ok_or(TlsError::Internal(
+            "cannot send CertificateVerify with chain: []",
+        ))?;
         let forced_scheme = match forced_label.and_then(SignatureScheme::from_wire_value) {
-            Some(scheme) if self.private_key.supports_scheme(scheme) => Some(scheme),
-            Some(_) => Some(self.private_key.default_signature_scheme()),
+            Some(scheme) if private_key.supports_scheme(scheme) => Some(scheme),
+            Some(_) => Some(private_key.default_signature_scheme()),
             None => None,
         };
         let sig_scheme = match forced_scheme {
             Some(scheme) => scheme,
-            None => self
-                .private_key
-                .tls13_signing_schemes()
+            None => private_key.tls13_signing_schemes()
                 .iter()
                 .copied()
                 .find(|s| self.client_sig_schemes.contains(&s.wire_value()))
@@ -2001,7 +2009,7 @@ impl Tls13Server {
         };
         let signature = match forced_signature {
             Some(signature) => signature,
-            None => self.private_key.sign(sig_scheme, &signed_input)?,
+            None => private_key.sign(sig_scheme, &signed_input)?,
         };
         let encoded = encode_certificate_verify_13_body_mapped(
             forced_label.unwrap_or(sig_scheme.wire_value()),
@@ -2315,6 +2323,9 @@ impl TlsEndpoint for Tls13Server {
     }
     fn key_updates_received(&self) -> Option<u32> {
         Some(self.key_updates_seen)
+    }
+    fn compatibility_ccs_received(&self) -> Option<u32> {
+        Some(self.records.compatibility_ccs_received())
     }
     fn configure_message(&mut self, config: &crate::ir::MessageConfig) -> Result<(), TlsError> {
         config.apply(

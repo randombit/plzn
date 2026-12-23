@@ -19,11 +19,13 @@ plzn tls "dtls12/client-auth-rsa-client" {
   syntax 1.0
   rfc 5246 section 7.4.4
   chain: [rsa_2048]
+  client_chain: [rsa_2048]
   uut client {
-    versions: [dtls12],
+    versions: [dtls12]
   }
   peer { request_client_cert: true }
   flow handshake {
+    recv Certificate { entries: 1, leaf_key: rsa_2048 }
     send AppData
     recv AppData
   }

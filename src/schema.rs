@@ -1712,6 +1712,8 @@ pub const UUT_FEATURE_KNOBS: &[(&str, KnobKind)] = &[
     ("write_after_peer_close", KnobKind::Count),
     ("use_ecc_point_compression", KnobKind::Bool),
     ("minimum_record_size", KnobKind::Count),
+    ("default_cipher_suites", KnobKind::Bool),
+    ("dtls_deferred_timers", KnobKind::Bool),
 ];
 
 pub fn uut_feature_knob(name: &str) -> Option<KnobKind> {

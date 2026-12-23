@@ -829,6 +829,7 @@ fn scheme_fits(scheme: rustls::SignatureScheme, key_type: &str) -> bool {
 struct ChainResolver {
     chains: Vec<(String, Arc<rustls::sign::CertifiedKey>)>,
     server_tls12: bool,
+    raw_keys: bool,
 }
 
 impl ChainResolver {
@@ -856,7 +857,22 @@ impl ChainResolver {
         Ok(ChainResolver {
             chains,
             server_tls12,
+            raw_keys: false,
         })
+    }
+
+    // Keep the same signature-scheme selection for RFC 7250. Each entry
+    // carries the signing key's SPKI as its sole certificate.
+    fn into_raw_keys(mut self) -> Result<Self, Fail> {
+        for (_, entry) in &mut self.chains {
+            let spki = entry.key.public_key().ok_or_else(|| {
+                Fail::new(LOCAL_ERROR, "signing key exposes no SubjectPublicKeyInfo")
+            })?;
+            let certs = vec![CertificateDer::from(spki.as_ref().to_vec())];
+            *entry = Arc::new(rustls::sign::CertifiedKey::new(certs, entry.key.clone()));
+        }
+        self.raw_keys = true;
+        Ok(self)
     }
 
     /// The first chain the peer's schemes accept, else the FIRST chain: rustls
@@ -934,6 +950,9 @@ fn tls12_certificate_group_fits(groups: Option<&[rustls::NamedGroup]>, key_type:
 }
 
 impl rustls::server::ResolvesServerCert for ChainResolver {
+    fn only_raw_public_keys(&self) -> bool {
+        self.raw_keys
+    }
     fn resolve(
         &self,
         client_hello: rustls::server::ClientHello<'_>,
@@ -943,6 +962,9 @@ impl rustls::server::ResolvesServerCert for ChainResolver {
 }
 
 impl rustls::client::ResolvesClientCert for ChainResolver {
+    fn only_raw_public_keys(&self) -> bool {
+        self.raw_keys
+    }
     fn resolve(
         &self,
         _root_hint_subjects: &[&[u8]],
@@ -1037,24 +1059,7 @@ fn run_server(
         vbuilder.with_no_client_auth()
     };
     let mut sc = if cfg.server_certificate_types.as_slice() == [2] {
-        // RFC 7250: present a bare SubjectPublicKeyInfo instead of an X.509 chain when the
-        // peer negotiates server_certificate_type=RawPublicKey. The "certificate" entry must
-        // be the raw SPKI extracted from the signing key -- NOT the loaded X.509 chain, which
-        // rustls would otherwise ship verbatim as the RawPublicKey (a malformed leaf).
-        let key =
-            key.ok_or_else(|| Fail::new(LOCAL_ERROR, "raw_public_key needs a server chain"))?;
-        let signing_key = provider
-            .key_provider
-            .load_private_key(key)
-            .map_err(|e| Fail::new(LOCAL_ERROR, format!("load signing key: {}", e)))?;
-        let spki = signing_key
-            .public_key()
-            .ok_or_else(|| Fail::new(LOCAL_ERROR, "signing key exposes no SubjectPublicKeyInfo"))?;
-        let rpk_entry = vec![CertificateDer::from(spki.as_ref().to_vec())];
-        let ck = Arc::new(rustls::sign::CertifiedKey::new(rpk_entry, signing_key));
-        builder.with_cert_resolver(Arc::new(
-            rustls::server::AlwaysResolvesServerRawPublicKeys::new(ck),
-        ))
+        builder.with_cert_resolver(Arc::new(resolver.into_raw_keys()?))
     } else if !cfg.credentials.ocsp_file.is_empty() && chains().server.len() == 1 {
         // T6: `uut server { ocsp_stapling }`: staple the runner's OCSP response.
         let key =
@@ -1252,32 +1257,10 @@ fn build_client_identity(
     let client_chains = chains().client.clone();
     let cert_resolver: Arc<dyn rustls::client::ResolvesClientCert> = if client_chains.is_empty() {
         Arc::new(NoClientAuth)
-    } else if client_chains.len() > 1 && cfg.client_certificate_types.as_slice() != [2] {
-        // Several credentials: the CertificateRequest's signature_algorithms
-        // pick one; none acceptable -> rustls sends an empty Certificate.
-        Arc::new(ChainResolver::load(&provider, &client_chains, false)?)
     } else if cfg.client_certificate_types.as_slice() == [2] {
-        // RFC 7250: authenticate with a bare SubjectPublicKeyInfo (from the signing key),
-        // NOT the X.509 chain -- and offer client_certificate_type=RawPublicKey.
-        let key = load_key(&cfg.credentials.key_file).map_err(|e| {
-            Fail::new(
-                LOCAL_ERROR,
-                format!("load client key {}: {}", cfg.credentials.key_file, e),
-            )
-        })?;
-        let signing_key = provider
-            .key_provider
-            .load_private_key(key)
-            .map_err(|e| Fail::new(LOCAL_ERROR, format!("load client signing key: {}", e)))?;
-        let spki = signing_key.public_key().ok_or_else(|| {
-            Fail::new(
-                LOCAL_ERROR,
-                "client signing key exposes no SubjectPublicKeyInfo",
-            )
-        })?;
-        let rpk_entry = vec![CertificateDer::from(spki.as_ref().to_vec())];
-        let ck = Arc::new(rustls::sign::CertifiedKey::new(rpk_entry, signing_key));
-        Arc::new(rustls::client::AlwaysResolvesClientRawPublicKeys::new(ck))
+        Arc::new(ChainResolver::load(&provider, &client_chains, false)?.into_raw_keys()?)
+    } else if client_chains.len() > 1 {
+        Arc::new(ChainResolver::load(&provider, &client_chains, false)?)
     } else {
         let only = &client_chains[0];
         let certs = load_certs(&only.cert_file).map_err(|e| {

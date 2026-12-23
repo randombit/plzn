@@ -143,6 +143,7 @@ struct Credentials {
       std::string cert_file;    // server cert chain, or client cert (== chains[0] when chains are given)
       std::string key_file;     // private key for cert_file
       std::string trust_file;   // trust anchors for peer verification
+      std::vector<std::string> peer_spki_hex;  // trusted raw peer keys (hex DER SPKIs)
       std::string ocsp_file;    // DER OCSP response to staple (server)
       std::string second_cert_file;  // legacy: optional 2nd cert of a different key type
       std::string second_key_file;   // private key for second_cert_file
@@ -272,6 +273,7 @@ struct ShimConfig {
             selected.expect = expect;
             selected.connection_versions = connection_versions;
             selected.connection_early_data = connection_early_data;
+            selected.key_material = key_material;
          }
          selected.connection_configs.clear();
          if(!selected.is_server() && index < connection_versions.size()) {
@@ -398,6 +400,8 @@ struct ShimConfig {
       // many one-byte application records, then close.
       std::optional<uint32_t> write_after_peer_close;
       std::optional<bool> use_ecc_point_compression;    // prefer compressed EC points (TLS 1.2)
+      bool default_cipher_suites = false;
+      bool dtls_deferred_timers = false;
       std::optional<uint32_t> minimum_record_size;      // pad TLS 1.3 records up to this many bytes
       std::optional<std::string> extended_master_secret;  // "require" | "allow" | "off"
       std::optional<bool> encrypt_then_mac;

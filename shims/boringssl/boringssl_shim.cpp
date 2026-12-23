@@ -314,8 +314,8 @@ void preflight(const ShimConfig& cfg) {
       cfg.encrypt_then_mac.value_or(false)) {
       report_unsupported("policy", "the requested record/legacy policy control has no BoringSSL API mapping");
    }
-   if(cfg.middlebox_compat.value_or(false)) {
-      report_unsupported("middlebox_compat", "BoringSSL does not implement TLS 1.3 compatibility-mode CCS records");
+   if(cfg.middlebox_compat == false) {
+      report_unsupported("middlebox_compat", "BoringSSL cannot disable TLS 1.3 compatibility-mode CCS records");
    }
    if(cfg.min_key_update_interval_ms.value_or(0) != 0) {
       report_unsupported("min_key_update_interval_ms", "BoringSSL has no KeyUpdate rate-limit control");

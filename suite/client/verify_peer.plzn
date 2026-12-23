@@ -1,0 +1,45 @@
+plzn tls "client/tls12-verify-peer" {
+  syntax 1.0
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [tls12]
+    verify_peer: true
+  }
+  flow handshake {
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-verify-peer" {
+  syntax 1.0
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [tls13]
+    verify_peer: true
+  }
+  flow handshake {
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-verify-raw-public-key" {
+  syntax 1.0
+  rfc 7250 section 4.2
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [tls13]
+    verify_peer: true
+    server_certificate_types: [raw_public_key]
+  }
+  peer { capabilities: [offer_rpk] }
+  flow handshake {
+    recv ClientHello { ext server_certificate_type == [raw_public_key] }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

@@ -13,6 +13,7 @@ plzn tls "client/tls12-raw-public-key-client-authentication" {
   }
   flow handshake {
     recv ClientHello { ext client_certificate_type == [raw_public_key] }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: raw_public_key }
     send AppData
     recv AppData
   }
@@ -34,6 +35,7 @@ plzn tls "client/tls13-raw-public-key-client-authentication" {
   }
   flow handshake {
     recv ClientHello { ext client_certificate_type == [raw_public_key] }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: raw_public_key }
     send AppData
     recv AppData
   }
@@ -58,6 +60,7 @@ plzn tls "client/tls13-raw-public-key-client-authentication-ignores-signature-al
     send CertificateRequest {
       +ext signature_algorithms_cert = [rsa_pss_rsae_sha256]
     }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: raw_public_key }
     send AppData
     recv AppData
   }
@@ -78,7 +81,7 @@ plzn tls "client/tls12-client-certificate-types-selects-raw-public-key" {
     request_client_cert: true
   }
   flow handshake {
-    recv Certificate { certificate_type: raw_public_key }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: raw_public_key }
     send AppData
     recv AppData
   }
@@ -99,7 +102,7 @@ plzn tls "client/tls13-client-certificate-types-selects-raw-public-key" {
     request_client_cert: true
   }
   flow handshake {
-    recv Certificate { certificate_type: raw_public_key }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: raw_public_key }
     send AppData
     recv AppData
   }
@@ -121,11 +124,12 @@ plzn tls "client/tls12-client-certificate-types-selects-x509" {
   }
   flow handshake {
     send ServerHello { +ext client_certificate_type = x509 }
-    recv Certificate { certificate_type: x509 }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: x509 }
     send AppData
     recv AppData
   }
   expect ok
+  xfail gnutls "returns an empty Certificate when both client key types are loaded and X.509 is selected"
 }
 
 plzn tls "client/tls13-client-certificate-types-selects-x509" {
@@ -143,11 +147,12 @@ plzn tls "client/tls13-client-certificate-types-selects-x509" {
   }
   flow handshake {
     send EncryptedExtensions { +ext client_certificate_type = x509 }
-    recv Certificate { certificate_type: x509 }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: x509 }
     send AppData
     recv AppData
   }
   expect ok
+  xfail gnutls "returns an empty Certificate when both client key types are loaded and X.509 is selected"
 }
 
 plzn tls "client/tls12-client-certificate-types-defaults-to-x509" {
@@ -165,11 +170,12 @@ plzn tls "client/tls12-client-certificate-types-defaults-to-x509" {
   }
   flow handshake {
     send ServerHello { -ext client_certificate_type }
-    recv Certificate { certificate_type: x509 }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: x509 }
     send AppData
     recv AppData
   }
   expect ok
+  xfail gnutls "returns an empty Certificate when both client key types are loaded and X.509 is selected"
 }
 
 plzn tls "client/tls13-client-certificate-types-defaults-to-x509" {
@@ -187,11 +193,12 @@ plzn tls "client/tls13-client-certificate-types-defaults-to-x509" {
   }
   flow handshake {
     send EncryptedExtensions { -ext client_certificate_type }
-    recv Certificate { certificate_type: x509 }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: x509 }
     send AppData
     recv AppData
   }
   expect ok
+  xfail gnutls "returns an empty Certificate when both client key types are loaded and X.509 is selected"
 }
 
 plzn tls "client/tls12-raw-public-key-only-rejects-x509-client-certificate-selection" {
@@ -244,6 +251,31 @@ plzn tls "client/tls13-raw-public-key-only-allows-omitted-selection-without-cert
   peer { capabilities: [offer_rpk] }
   flow handshake {
     send EncryptedExtensions { -ext client_certificate_type }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+plzn tls "client/tls13-raw-public-key-client-authentication-selects-compatible-key" {
+  syntax 1.0
+  rfc 8446 section 4.2.3
+  rfc 7250 section 4.1
+  chain: [default]
+  client_chain: [rsa_2048, ecdsa_p256]
+  uut client {
+    versions: [tls13]
+    client_certificate_types: [raw_public_key]
+  }
+  peer {
+    capabilities: [offer_rpk]
+    request_client_cert: true
+  }
+  flow handshake {
+    send CertificateRequest {
+      +ext signature_algorithms = [ecdsa_secp256r1_sha256]
+    }
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256, certificate_type: raw_public_key }
     send AppData
     recv AppData
   }

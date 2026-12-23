@@ -5,6 +5,7 @@ plzn tls "client/tls13-client-auth" {
   uut client { versions: [tls13] }
   peer { request_client_cert: true }
   flow handshake {
+    recv Certificate { entries: 1, leaf_key: ecdsa_p256 }
     send AppData
     recv AppData
   }

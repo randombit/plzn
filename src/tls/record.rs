@@ -515,9 +515,11 @@ impl RecordLayer {
 
     pub fn set_tls13_ccs_allowed(&mut self, allowed: bool) {
         self.tls13_ccs_allowed = allowed;
-        if !allowed {
-            self.tls13_ccs_seen = 0;
-        }
+    }
+
+    /// Keep the count after Finished closes the window for accepting CCS.
+    pub fn compatibility_ccs_received(&self) -> u32 {
+        self.tls13_ccs_seen.into()
     }
 
     pub fn dtls_advance_clock(&mut self, nanos: u64) -> Result<(), RecordError> {

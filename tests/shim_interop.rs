@@ -5203,3 +5203,69 @@ fn openssl_shim_tls13_client_auth() {
 fn openssl_shim_tls13_client_auth_missing() {
     run_client_auth_missing(ShimKind::OpenSsl);
 }
+
+#[test]
+fn botan_shim_raw_key_requires_a_matching_pin() {
+    use plzn::server::certs::{CertBundle, KeyType};
+    let kind = ShimKind::Botan;
+    if kind.binary_path().is_none() {
+        return;
+    }
+    let server = CertBundle::generate(KeyType::EcdsaP256).unwrap();
+    let other = CertBundle::generate(KeyType::EcdsaP256).unwrap();
+    for (cert, accepted) in [(&server, true), (&other, false)] {
+        let expected = if accepted {
+            "ok"
+        } else {
+            "alert fatal/bad_certificate"
+        };
+        let mut program = lower_source(
+            "raw-key-pin",
+            &format!(
+                r#"
+plzn tls "shim/raw-key-pin" {{
+  syntax 1.0
+  chain: [ecdsa_p256]
+  uut client {{
+    versions: [tls13]
+    server_certificate_types: [raw_public_key]
+    verify_peer: true
+  }}
+  peer {{ capabilities: [offer_rpk] }}
+  flow handshake {{}}
+  expect {expected}
+}}
+"#
+            ),
+        );
+        program.cert_der = Some(server.cert_der.clone());
+        program.private_key_der = Some(server.key_pkcs8_der.clone());
+        let pin = plzn::tls::crypto::certificate_spki_der(&cert.cert_der).unwrap();
+        let cfg = ShimConfig {
+            role: "client".into(),
+            min_version: Some(0x0304),
+            max_version: Some(0x0304),
+            server_certificate_types: vec![plzn::tls::codec::CERT_TYPE_RAW_PUBLIC_KEY],
+            credentials: Credentials {
+                peer_spki_hex: vec![pin.iter().map(|b| format!("{b:02x}")).collect()],
+                ..Default::default()
+            },
+            verify: plzn::shim::VerifyConfig {
+                peer: true,
+                ..Default::default()
+            },
+            expect: Expectations {
+                handshake_error: (!accepted).then(String::new),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let factory = ShimFactory::new(kind, cfg).unwrap();
+        let report = run(&program, &factory, [39; 32], None);
+        let shim = factory.wait_shim().unwrap();
+        assert!(
+            matches!(report.status, RunStatus::Pass) && shim.success,
+            "{report}\n{shim:?}"
+        );
+    }
+}

@@ -8,6 +8,32 @@ plzn tls "server/tls13-psk-ke" {
     secret: "6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c"
   }
   flow handshake {
+    send ClientHello {
+      +ext psk_key_exchange_modes = [psk_ke]
+      -ext key_share
+      -ext supported_groups
+    }
+    recv ServerHello { has_ext: pre_shared_key, lacks_ext: key_share }
+    send AppData
+    recv AppData
+  }
+  expect ok
+  expect alert fatal/handshake_failure if botan
+  expect alert fatal/missing_extension if openssl
+}
+
+plzn tls "server/tls13-psk-dhe-ke" {
+  syntax 1.0
+  rfc 8446 section 4.2.9
+  chain: []
+  uut server { versions: [tls13] }
+  psk {
+    identity: "Client_identity"
+    secret: "6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c6f6c"
+  }
+  flow handshake {
+    send ClientHello { +ext psk_key_exchange_modes = [psk_dhe_ke] }
+    recv ServerHello { has_ext: pre_shared_key, has_ext: key_share }
     send AppData
     recv AppData
   }

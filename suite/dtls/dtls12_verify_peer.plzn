@@ -1,0 +1,13 @@
+plzn tls "dtls12/client-verify-peer" {
+  syntax 1.0
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [dtls12]
+    verify_peer: true
+  }
+  flow handshake {
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

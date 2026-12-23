@@ -802,9 +802,10 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 |-------|-------|--------------------|
 | `versions` | `[tls10]`, `[tls11]`, `[tls12]`, `[tls13]`, mixed TLS ranges, `[$version]`, `[dtls12]`, or `[dtls13]` | enabled versions; first entry selects plzn's fixed peer driver; matrix variables are supported |
 | `cipher_suites` | `[0xc02f, ...]` | allowed suites |
+| `default_cipher_suites` | `true` / `false` | With `true`, use the cipher suite list from a fresh Botan default policy. This leaves group and other policy choices unchanged and excludes explicit `cipher_suites` (syntax 1.4). |
 | `curves` | `[x25519, secp256r1]` or wire values | allowed groups |
 | `require_client_cert`, `request_client_cert` | `true` / `false` | client authentication |
-| `verify_peer` | `true` / `false` | verify plzn's certificate |
+| `verify_peer` | `true` / `false` | A verifying shim client trusts the unmodified server certificates resolved from `chain`. For raw public keys Botan checks the peer's SPKI against the configured keys. Other shims skip explicit raw key verification. |
 | `alpn_advertise` | `["h2", "http/1.1"]` | protocols a shim CLIENT advertises |
 | `alpn_select` | `"h2"` | protocol a shim SERVER selects |
 | `alpn_select_from` | `["h2", "http/1.1"]` | protocols a shim SERVER supports, in preference order; selection may vary with the client offer |
@@ -828,12 +829,13 @@ The planned control surface is in `shims/DESIGN.md`. Fields today:
 | `write_after_peer_close` | `4`, ... | TLS 1.3: after plzn's close_notify the UUT keeps its write side open (RFC 8446 6.1), writes this many one-byte application records, and closes (Botan only). Read them with `recv AppData { size: 1 }` |
 | `use_ecc_point_compression` | `true` / `false` | TLS 1.2: the UUT prefers compressed EC points in ec_point_formats and for its ECDHE share (Botan only) |
 | `minimum_record_size` | `2048`, ... | TLS 1.3: the UUT pads each record it protects until content, content type and padding come to this many bytes (RFC 8446 5.4); `recv AppData { record_length: N }` sees the result (Botan only) |
-| `key_update` | `true` / `false` | initiate one post-handshake KeyUpdate before application data (BoringSSL; useful for DTLS 1.3 ACK/epoch tests) |
+| `key_update` | `true` / `false` | initiate one post-handshake KeyUpdate before writing application data (Botan TLS 1.3 and BoringSSL) |
 | `extended_master_secret` | `require` / `allow` / `off` | RFC 7627 posture; `require` rejects a client without it, `off` never negotiates it |
 | `encrypt_then_mac` | `true` / `false` | negotiate RFC 7366 on CBC suites |
 | `middlebox_compat` | `true` / `false` | TLS 1.3 compatibility-mode ChangeCipherSpec |
 | `compress_certificate` | `true` / `false` | enable RFC 8879 certificate compression in the UUT; `peer.capabilities: [compress_cert]` independently makes plzn offer it |
 | `raw_public_key` | `true` / `false` | present an RFC 7250 raw public key when `peer.capabilities: [offer_rpk]` makes plzn offer or select it |
+| `dtls_deferred_timers` | `true` / `false` | With `true`, `advance_clock` runs Botan’s scheduled DTLS callbacks once their deadline arrives. The default polls the channel at every clock step, including early checks (Botan 3.14+, syntax 1.4). |
 | `mtu`, `initial_timeout_ms` | `1200`, `250` | DTLS path MTU and initial retransmit timer |
 | `min_key_update_interval_ms` | `0`, `60000`, ... | TLS 1.3: refuse a peer KeyUpdate that arrives sooner than this after the previous one (Botan `minimum_key_update_interval_ms`; a reciprocation the shim asked for is exempt). `0` = no limit, which is what OpenSSL and rustls always do, so they accept `0` and refuse anything else |
 | `psk_secret`, `psk_identity` | `"0a0b0c0d"`, `"name"` | the pre-shared key the shim actually holds when it must differ from the test's `psk { }` block: a wrong key, an unknown identity |
@@ -865,7 +867,9 @@ such control`. What each library can switch:
 | `max_handshake_message_size` | any | unsupported | unsupported |
 | `records_per_traffic_key` | any | unsupported | unsupported |
 | `max_useless_records`, `session_ticket_lifetime`, `status_request`, `psk_identity_hint`, `write_after_peer_close`, `use_ecc_point_compression`, `minimum_record_size`, `verify_prefs: none`, `dtls_max_retransmissions: none` | any | skipped | skipped |
-| `key_update` | unsupported | unsupported | unsupported |
+| `default_cipher_suites` | both | skipped | skipped |
+| `dtls_deferred_timers` | DTLS 1.2 | skipped | skipped |
+| `key_update` | TLS 1.3 | unsupported | unsupported |
 | `extended_master_secret` | `require`, `allow` | `allow`, `off` | `require`, `allow` |
 | `encrypt_then_mac` | both | both | `false` only (no CBC) |
 | `middlebox_compat` | both | both | `true` only |
@@ -977,6 +981,10 @@ whatever the chain signs with: ECDHE_RSA suites for an RSA chain, ECDHE_ECDSA
 for an ECDSA or Ed25519 chain, both families when several chains are named,
 so a legacy-TLS baseline test can stop naming RSA. Every chain is generated (or
 loaded from `shims/testdata`) once per run on first use.
+
+In a TLS 1.3 `uut client` test, `chain: []` leaves plzn without a certificate
+if PSK negotiation fails. Use `chain: [default]` and `assert resumed == false`
+to test a successful fallback to certificate authentication.
 
 **Several chains.** plzn's own SERVER picks per handshake. TLS 1.0-1.2: the
 client's suite order, then the configured chain order, the first chain that
@@ -1122,7 +1130,9 @@ when the server declines; write the flow out when the full handshake that
 follows a declined resumption has more in it (a CertificateRequest, say).
 
 `assert resumed == true|false` checks the actual abbreviated/full-handshake
-outcome after a successful flow. For adversarial client tests,
+outcome after a successful flow. In TLS 1.3 this checks PSK selection,
+including an external PSK. A ticket-resumption test should issue a ticket in
+the first session and leave external PSKs unconfigured. For adversarial client tests,
 `force_resume: true` may be added to a cross-version session that `resumes`
 another session under `uut client`: plzn's server then falsely claims the old
 state in the new version, allowing the test to require the client to abort.
@@ -2500,6 +2510,8 @@ Post-trace asserts run after an otherwise-passing run:
 | `assert gcm_nonces_unique` | TLS 1.2 AES-GCM/CCM: the explicit nonce (RFC 5288 3) of every record received is distinct |
 | `assert gcm_nonces_monotonic` | the explicit nonces strictly increase (the sequence-number form RFC 5288 suggests; rustls draws a random one per record, so `skip rustls` it) |
 | `assert new_session_tickets == N` | TLS 1.3 client: exactly N post-handshake NewSessionTicket messages arrived over the flow (read by an explicit `recv NewSessionTicket`, absorbed while waiting for another message, or during a `wait`); unlike N repeated `recv NewSessionTicket` steps, an N+1th ticket fails the assert |
+| `assert compatibility_ccs == N` | Count the dummy ChangeCipherSpec records the TLS 1.3 record layer accepted during the handshake, in either role (syntax 1.4). |
+| `assert certificate_requested == true\|false` | For a TLS 1.0–1.2 `uut server`, check whether the server sent a CertificateRequest in the most recent handshake. A renegotiation resets this flag (syntax 1.4). |
 | `assert key_updates == N` | TLS 1.3, either role: exactly N KeyUpdate messages arrived from the peer over the flow (read by an explicit `recv KeyUpdate`, or taken up while another message was awaited or during a `wait`). `== 0` shows a peer with no key limit sends none; an exact count shows it sent no more than the flow reads. A KeyUpdate still unread when the flow ends is not counted, so end the flow on a `recv` |
 | `assert app_data_records == N` | exactly N application-data records arrived from the peer over the whole flow (every content-type-23 record read, including those drained by a `wait`); a replay test asserts the UUT answered a request once and discarded the duplicate it was sent, rather than merely ignoring a second echo (RFC 6347 4.1.2.6) |
 | `assert resumed == true\|false` | TLS/DTLS session: the completed connection used (or did not use) an abbreviated/resumed handshake |

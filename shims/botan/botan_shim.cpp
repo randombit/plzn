@@ -49,7 +49,9 @@
 #include <botan/x509cert.h>
 
 #include <cstdlib>
+#include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -116,6 +118,11 @@ class Shim_Policy final : public Botan::TLS::Policy {
       }
 
       std::vector<uint16_t> ciphersuite_list(Botan::TLS::Protocol_Version version) const override {
+         if(m_cfg.default_cipher_suites) {
+            // The base method also calls virtual policy hooks. Use a fresh
+            // policy so our wider algorithm lists do not affect the result.
+            return Botan::TLS::Policy().ciphersuite_list(version);
+         }
          if(m_cfg.cipher_suites.empty()) {
             // Expose everything the library implements (project principle: the
             // shim presents the library's capability, not its default posture).
@@ -517,12 +524,16 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
       static std::vector<Botan::X509_Certificate> read_chain(const std::string& path) {
          std::vector<Botan::X509_Certificate> certs;
          Botan::DataSource_Stream cert_stream(path);
-         while(!cert_stream.end_of_data()) {
-            try {
+         uint8_t b = 0;
+         while(!cert_stream.end_of_data() && cert_stream.peek_byte(b) > 0) {
+            if(b == ' ' || b == '\n' || b == '\r' || b == '\t') {
+               cert_stream.discard_next(1);
+            } else {
                certs.emplace_back(cert_stream);
-            } catch(...) {
-               break;
             }
+         }
+         if(certs.empty()) {
+            throw std::runtime_error("empty certificate file " + path);
          }
          return certs;
       }
@@ -608,13 +619,8 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
          drop_pss(m_server_chains);
          drop_pss(m_client_chains);
          if(!cfg.credentials.trust_file.empty()) {
-            Botan::DataSource_Stream trust_stream(cfg.credentials.trust_file);
-            while(!trust_stream.end_of_data()) {
-               try {
-                  m_trust.add_certificate(Botan::X509_Certificate(trust_stream));
-               } catch(...) {
-                  break;
-               }
+            for(const auto& cert : read_chain(cfg.credentials.trust_file)) {
+               m_trust.add_certificate(cert);
             }
          }
          if(cfg.psk.present) {
@@ -675,16 +681,15 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
       }
 
       // Prefer a chain the peer can use (key type from its signature_algorithms,
-      // then the scheme list, curve-bound first); when nothing fits, present
-      // the FIRST chain and let Botan judge it, exactly as a single-chain
-      // server or client would (unknown scheme numbers, an rsa_sign-only
-      // CertificateRequest answered with an ECDSA chain, ...). Empty only
-      // when there is no chain at all.
+      // then the scheme list). A client can decline a CertificateRequest.
+      // Leave the final decision about a server's only available credentials
+      // to Botan, including for deliberately malformed signature offers.
       static const std::vector<Botan::X509_Certificate>* select(
          const std::vector<LoadedChain>& chains,
          const std::vector<std::string>& cert_key_types,
          const std::vector<Botan::AlgorithmIdentifier>& cert_signature_schemes,
-         bool tls13) {
+         bool tls13,
+         bool client) {
          enum class Pass { Strict, Relaxed, KeyTypeOnly };
          const std::array<Pass, 2> passes =
             tls13 ? std::array{Pass::Strict, Pass::KeyTypeOnly}
@@ -715,6 +720,12 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
                return &c.certs;
             }
          }
+         // cert_signature_schemes describes the issuer's signature, which
+         // may differ from the leaf key. The key type constraint always
+         // applies, including when no credential of that type is available.
+         if(client) {
+            return nullptr;
+         }
          for(const auto& c : chains) {
             if(!c.certs.empty()) {
                return &c.certs;
@@ -728,13 +739,11 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
          const std::vector<Botan::AlgorithmIdentifier>& cert_signature_schemes,
          const std::string& type,
          const std::string& /*context*/) override {
-         // Multi-chain: the first chain (in the runner's order) whose leaf key
-         // the peer accepts, else the first chain (see `select`); no chain at
-         // all -> an empty list (a PSK-only server, or `client_cert: none`).
-         const auto& chains = (type == "tls-client") ? m_client_chains : m_server_chains;
+         const bool client = type == "tls-client";
+         const auto& chains = client ? m_client_chains : m_server_chains;
          const bool tls13 = m_cfg.is_dtls() ? m_cfg.requests_dtls13()
                                             : m_cfg.min_version.value_or(0x0303) >= 0x0304;
-         if(const auto* c = select(chains, cert_key_types, cert_signature_schemes, tls13)) {
+         if(const auto* c = select(chains, cert_key_types, cert_signature_schemes, tls13, client)) {
             return *c;
          }
          return {};
@@ -750,40 +759,35 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
                }
             }
          }
-         return first_key();
+         return nullptr;
       }
 
-      std::shared_ptr<Botan::Private_Key> first_key() const {
-         for(const auto* list : {&m_server_chains, &m_client_chains}) {
-            for(const auto& c : *list) {
-               if(c.key) {
-                  return c.key;
-               }
+      std::shared_ptr<Botan::Public_Key> find_raw_public_key(const std::vector<std::string>& key_types,
+                                                             const std::string& type,
+                                                             const std::string& /*context*/) override {
+         const auto& chains = type == "tls-client" ? m_client_chains : m_server_chains;
+         for(const auto& c : chains) {
+            if(c.key && (key_types.empty() ||
+                         std::find(key_types.begin(), key_types.end(), c.key->algo_name()) != key_types.end())) {
+               return c.key->public_key();
             }
          }
          return nullptr;
       }
 
-      // RFC 7250: hand out the leaf's public key as a bare SubjectPublicKeyInfo when the
-      // peer negotiates RawPublicKey. The matching private key is returned below.
-      std::shared_ptr<Botan::Public_Key> find_raw_public_key(const std::vector<std::string>& /*key_types*/,
-                                                             const std::string& /*type*/,
-                                                             const std::string& /*context*/) override {
-         auto key = first_key();
-         if(!key) {
-            return nullptr;
-         }
-         return key->public_key();
-      }
-
-      std::shared_ptr<Botan::Private_Key> private_key_for(const Botan::Public_Key& /*raw_public_key*/,
-                                                          const std::string& /*type*/,
+      std::shared_ptr<Botan::Private_Key> private_key_for(const Botan::Public_Key& raw_public_key,
+                                                          const std::string& type,
                                                           const std::string& /*context*/) override {
-         return first_key();
+         const auto& chains = type == "tls-client" ? m_client_chains : m_server_chains;
+         const auto spki = raw_public_key.subject_public_key();
+         for(const auto& c : chains) {
+            if(c.key && c.key->subject_public_key() == spki) {
+               return c.key;
+            }
+         }
+         return nullptr;
       }
 
-      // TLS 1.2 / DTLS 1.2 PSK ciphersuites fetch the key through this callback
-      // (TLS 1.3 external PSK uses find_preshared_keys instead).
       Botan::SymmetricKey psk(const std::string& type,
                               const std::string& context,
                               const std::string& identity) override {
@@ -875,7 +879,7 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
 // Callbacks
 // -------------------------------------------------------------------------
 
-class Shim_Callbacks final : public Botan::TLS::Callbacks {
+class Shim_Callbacks : public Botan::TLS::Callbacks {
    public:
       Shim_Callbacks(const ShimConfig& cfg, ShimSocket& socket) :
             m_cfg(cfg), m_socket(socket) {
@@ -943,7 +947,16 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
          }
       }
 
+      void send_key_update() {
+         if(m_cfg.key_update && !m_key_update_sent && m_handshake_complete && m_channel && m_channel->is_active()) {
+            m_channel->update_traffic_keys(false);
+            m_key_update_sent = true;
+         }
+      }
+
       void tls_record_received(uint64_t /*seq*/, std::span<const uint8_t> data) override {
+         // Finished and the first request can arrive in one received_data().
+         send_key_update();
          // Default app-data behaviour: answer plzn's framed random-data
          // request. For ShimWrites/ShutdownOnly the main loop drives sending.
          if(m_cfg.app_data.mode == AppDataMode::Echo && m_channel != nullptr && m_channel->is_active()) {
@@ -1000,24 +1013,31 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
          // the same), so `require_client_cert` / `request_client_cert` imply
          // verification against the client trust root; `verify_peer` is the
          // client-side switch (and still forces verification on a server).
-         const bool server_asked = m_cfg.is_server() &&
-                                   (m_cfg.verify.require_client_cert || m_cfg.verify.request_client_cert);
+         const bool server_asked = m_cfg.is_server() && policy.request_client_certificate_authentication();
          if(!m_cfg.verify.verify_peer && !server_asked) {
             return;  // accept without checking
          }
          Botan::TLS::Callbacks::tls_verify_cert_chain(cert_chain, ocsp, trusted_roots, usage, hostname, policy);
       }
 
-      void tls_verify_raw_public_key(const Botan::Public_Key& /*raw_public_key*/,
+      void tls_verify_raw_public_key(const Botan::Public_Key& raw_public_key,
                                      Botan::Usage_Type /*usage*/,
                                      std::string_view /*hostname*/,
-                                     const Botan::TLS::Policy& /*policy*/) override {
+                                     const Botan::TLS::Policy& policy) override {
          if(m_cfg.verify.fail) {
             throw Botan::TLS::TLS_Exception(Botan::TLS::Alert::CertificateUnknown,
                                             "raw-public-key verification forced to fail");
          }
-         // The shim is an interop endpoint, so the configured key is the
-         // out-of-band trust assertion RFC 7250 requires.
+         if(!m_cfg.verify.verify_peer && !(m_cfg.is_server() && policy.request_client_certificate_authentication())) {
+            return;
+         }
+         const auto spki = raw_public_key.subject_public_key();
+         for(const auto& pin : m_cfg.credentials.peer_spki_hex) {
+            if(Botan::hex_decode(pin) == spki) {
+               return;
+            }
+         }
+         throw Botan::TLS::TLS_Exception(Botan::TLS::Alert::BadCertificate, "raw public key is not trusted");
       }
 
       std::string tls_server_choose_app_protocol(const std::vector<std::string>& client_protos) override {
@@ -1047,9 +1067,11 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
       }
 
       std::chrono::system_clock::time_point tls_current_timestamp() override {
-         using sec = std::chrono::seconds;
-         static auto g_now = std::chrono::floor<sec>(std::chrono::system_clock::now());
-         return g_now;
+         if(!m_cfg.is_dtls()) {
+            return Botan::TLS::Callbacks::tls_current_timestamp();
+         }
+         return m_dtls_start + std::chrono::duration_cast<std::chrono::system_clock::duration>(
+            std::chrono::nanoseconds(m_dtls_timer_ns));
       }
 
       // DTLS runs on the virtual clock the flow advances. TLS has no such
@@ -1069,6 +1091,11 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
 
       void advance_dtls_timer_ns(uint64_t ns) { m_dtls_timer_ns += ns; }
 
+      virtual void process_timeout(Botan::TLS::Channel& channel) {
+         // Deliberately exercise the polling API, including early timeout checks.
+         channel.timeout_check();
+      }
+
       std::string tls_peer_network_identity() override { return "plzn-shim-peer"; }
 
    private:
@@ -1082,10 +1109,10 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
             note_failure("cipher mismatch: got " + std::to_string(m_negotiated_cipher) + " expected " +
                          std::to_string(*e.cipher));
          }
-         if(m_cfg.alpn.expect.has_value()) {
+         if(const auto& want = e.alpn ? e.alpn : m_cfg.alpn.expect) {
             const std::string alpn = m_channel != nullptr ? m_channel->application_protocol() : "";
-            if(alpn != *m_cfg.alpn.expect) {
-               note_failure("alpn mismatch: got '" + alpn + "' expected '" + *m_cfg.alpn.expect + "'");
+            if(alpn != *want) {
+               note_failure("alpn mismatch: got '" + alpn + "' expected '" + *want + "'");
             }
          }
          if(m_cfg.expect_srtp_profile.has_value() && m_negotiated_srtp_profile != *m_cfg.expect_srtp_profile) {
@@ -1114,8 +1141,34 @@ class Shim_Callbacks final : public Botan::TLS::Callbacks {
       bool m_was_resumption = false;
       size_t m_app_bytes_received = 0;
       bool m_key_material_sent = false;
+      bool m_key_update_sent = false;
+      const std::chrono::system_clock::time_point m_dtls_start = std::chrono::system_clock::now();
       uint64_t m_dtls_timer_ns = 0;
 };
+
+#if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 14, 0)
+// Botan requires channels overriding the scheduling callback to never poll.
+class Scheduled_Callbacks final : public Shim_Callbacks {
+   public:
+      using Shim_Callbacks::Shim_Callbacks;
+
+      void tls_register_deferred_operation(uint64_t delay_ms, std::function<void()> op) override {
+         m_deferred.emplace(tls_current_monotonic_clock_ms() + delay_ms, std::move(op));
+      }
+
+      void process_timeout(Botan::TLS::Channel&) override {
+         const auto now = tls_current_monotonic_clock_ms();
+         while(!m_deferred.empty() && m_deferred.begin()->first <= now) {
+            // The operation may throw or schedule its successor.
+            auto task = m_deferred.extract(m_deferred.begin());
+            task.mapped()();
+         }
+      }
+
+   private:
+      std::multimap<uint64_t, std::function<void()>> m_deferred;
+};
+#endif
 
 // -------------------------------------------------------------------------
 // Connection driver
@@ -1130,7 +1183,15 @@ void run_tls_connection(const ShimConfig& cfg,
    socket.write_shim_id(cfg.shim_id);
 
    auto policy = std::make_shared<Shim_Policy>(cfg);
-   auto callbacks = std::make_shared<Shim_Callbacks>(cfg, socket);
+   std::shared_ptr<Shim_Callbacks> callbacks;
+#if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 14, 0)
+   if(cfg.dtls_deferred_timers) {
+      callbacks = std::make_shared<Scheduled_Callbacks>(cfg, socket);
+   } else
+#endif
+   {
+      callbacks = std::make_shared<Shim_Callbacks>(cfg, socket);
+   }
 
    std::unique_ptr<Botan::TLS::Channel> chan;
    if(cfg.is_server()) {
@@ -1170,8 +1231,8 @@ void run_tls_connection(const ShimConfig& cfg,
 #if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 13, 0)
             callbacks->advance_dtls_timer_ns(ev.nanos);
             try {
-               chan->timeout_check();
-            } catch(...) {
+               callbacks->process_timeout(*chan);
+            } catch(const Botan::TLS::TLS_Exception&) {
                // A timed-out initial handshake closes the channel: surface that
                // as the handshake failure it is. A timed-out renegotiation leaves
                // the association up (Botan keeps the established epoch), so the
@@ -1259,6 +1320,7 @@ void run_tls_connection(const ShimConfig& cfg,
             break;
          }
          chan->received_data(buf.data(), got);
+         callbacks->send_key_update();
          callbacks->send_key_material(connection_index);
 
          // `uut { half_rtt_data }`: the server's application keys are usable
@@ -1330,36 +1392,31 @@ void run_tls_connection(const ShimConfig& cfg,
    }
 }
 
-}  // namespace
-
-int main(int argc, char* argv[]) {
-   plzn::exit_when_orphaned();
-   std::string config_path;
-   for(int i = 1; i < argc; ++i) {
-      const std::string a = argv[i];
-      if(a == "--plzn-shim-info") {
-         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable","uut.max_useless_records","uut.session_ticket_lifetime","uut.status_request","uut.psk_identity_hint","uut.dtls_max_retransmissions","uut.verify_prefs","uut.write_after_peer_close","uut.use_ecc_point_compression","uut.minimum_record_size"]})"
-                   << std::endl;
-         return 0;
-      } else if(a == "-config" && i + 1 < argc) {
-         config_path = argv[++i];
-      } else if(a.rfind("-config=", 0) == 0) {
-         config_path = a.substr(std::string("-config=").size());
+// Check the effective policy of every connection before opening the first
+// socket. An unsupported setting on a later session must skip the whole test.
+void validate_config(const ShimConfig& cfg, uint32_t connection_index) {
+   const auto& e = cfg.expect;
+   if(e.curve || e.peer_signature_algorithm || e.hrr || e.secure_renegotiation ||
+      e.peer_subject_cn || cfg.verify.expect_peer_subject_cn) {
+      report_unsupported("expect", "unsupported group, signature, HRR, renegotiation or subject assertion");
+   }
+   if(e.handshake_error && !e.handshake_error->empty()) {
+      report_unsupported("expect.handshake_error", "the shim only supports an unspecified failure");
+   }
+   if(e.alpn && cfg.alpn.expect && e.alpn != cfg.alpn.expect) {
+      report_result(ShimResult::LocalError, "conflicting expect.alpn and alpn.expect");
+   }
+   if(cfg.default_cipher_suites && !cfg.cipher_suites.empty()) {
+      report_result(ShimResult::LocalError, "default_cipher_suites conflicts with explicit cipher_suites");
+   }
+   if(cfg.dtls_deferred_timers) {
+#if BOTAN_VERSION_CODE < BOTAN_VERSION_CODE_FOR(3, 14, 0)
+      report_unsupported("dtls_deferred_timers", "scheduled DTLS timers need Botan 3.14 or later");
+#endif
+      if(!cfg.is_dtls()) {
+         report_result(ShimResult::LocalError, "dtls_deferred_timers requires DTLS");
       }
    }
-   if(config_path.empty()) {
-      std::cerr << "usage: botan_shim -config <file.json> | --plzn-shim-info" << std::endl;
-      return 2;
-   }
-
-   ShimConfig cfg;
-   try {
-      cfg = ShimConfig::from_file(config_path);
-   } catch(const std::exception& e) {
-      std::cerr << "config error: " << e.what() << std::endl;
-      return 2;
-   }
-
    if(cfg.requests_dtls13()) {
       plzn::report_unsupported("versions", "Botan does not currently implement DTLS 1.3");
    }
@@ -1414,6 +1471,7 @@ int main(int argc, char* argv[]) {
    }
    if(std::any_of(cfg.key_material.begin(), cfg.key_material.end(),
                   [&](const auto& request) {
+                     if(request.connection != connection_index) return false;
                      return request.kind.starts_with("tls_unique") ||
                             (request.kind == "exporter" &&
                              (!request.context.has_value() ||
@@ -1520,9 +1578,8 @@ int main(int argc, char* argv[]) {
       plzn::report_unsupported("record_size_limit",
                                "Botan implements RFC 8449 only for TLS 1.3 without a TLS 1.2 downgrade");
    }
-   if(cfg.key_update) {
-      plzn::report_unsupported("key_update",
-                               "the Botan shim does not expose manual post-handshake KeyUpdate initiation");
+   if(cfg.key_update && (cfg.is_dtls() || cfg.min_version != 0x0304 || cfg.max_version != 0x0304)) {
+      plzn::report_unsupported("key_update", "manual KeyUpdate requires TLS 1.3");
    }
    if(cfg.early_data_send > 0 || cfg.early_data_expect > 0) {
       plzn::report_result(plzn::ShimResult::UnsupportedConfig,
@@ -1549,6 +1606,49 @@ int main(int argc, char* argv[]) {
          plzn::report_result(plzn::ShimResult::LocalError, "invalid extended_master_secret value: " + e);
       }
    }
+}
+
+// A subsequent expected alert or transport close cannot erase a mismatch
+// already recorded by the handshake callbacks.
+void check_expectations() {
+   if(!g_fail_reason.empty()) {
+      report_result(ShimResult::ExpectationMismatch, g_fail_reason);
+   }
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+   plzn::exit_when_orphaned();
+   std::string config_path;
+   for(int i = 1; i < argc; ++i) {
+      const std::string a = argv[i];
+      if(a == "--plzn-shim-info") {
+         std::cout << R"({"protocol":"plzn-shim","protocol_version":1,"name":"botan","features":["connection_configs","exporter_unavailable","uut.max_useless_records","uut.session_ticket_lifetime","uut.status_request","uut.psk_identity_hint","uut.dtls_max_retransmissions","uut.verify_prefs","uut.write_after_peer_close","uut.use_ecc_point_compression","uut.minimum_record_size","uut.default_cipher_suites","uut.dtls_deferred_timers","verify_raw_public_key"]})"
+                   << std::endl;
+         return 0;
+      } else if(a == "-config" && i + 1 < argc) {
+         config_path = argv[++i];
+      } else if(a.rfind("-config=", 0) == 0) {
+         config_path = a.substr(std::string("-config=").size());
+      }
+   }
+   if(config_path.empty()) {
+      std::cerr << "usage: botan_shim -config <file.json> | --plzn-shim-info" << std::endl;
+      return 2;
+   }
+
+   ShimConfig cfg;
+   try {
+      cfg = ShimConfig::from_file(config_path);
+   } catch(const std::exception& e) {
+      std::cerr << "config error: " << e.what() << std::endl;
+      return 2;
+   }
+
+   for(uint32_t i = 0; i <= cfg.resume_count; ++i) {
+      validate_config(cfg.for_connection(i), i);
+   }
 
    // T1: a system-seeded RNG. The previous fixed-seed ChaCha_RNG made every
    // connection of every shim process draw the same server random, session id
@@ -1557,17 +1657,20 @@ int main(int argc, char* argv[]) {
    // rather than the library. plzn's own bytes stay deterministic (they are
    // seeded from the test id); the library's must be as random as in production.
    auto rng = std::make_shared<Botan::AutoSeeded_RNG>();
-   auto creds = std::make_shared<Shim_Credentials>(cfg);
-   // Stateless (self-contained, ticket-key-encrypted) sessions so a fresh shim
-   // process on a resumed connection can decrypt a ticket issued by an earlier
-   // process -- required for cross-process TLS 1.3 resumption (and keeps TLS 1.2
-   // ticket resumption working). The key comes from Shim_Credentials::psk.
-   // `uut { session_tickets: 0 }` = no resumption at all: a Noop manager issues
-   // no tickets and remembers no sessions (TLS 1.2 and 1.3 alike).
+   // Loading a bad fixture is a local error even in a negative test.
+   const auto load_credentials = [](const ShimConfig& config) {
+      try {
+         return std::make_shared<Shim_Credentials>(config);
+      } catch(const std::exception& e) {
+         report_result(ShimResult::LocalError, std::string("credentials: ") + e.what());
+      }
+   };
+   auto creds = load_credentials(cfg);
+   // Connections with tickets disabled must neither resume nor store state.
+   // Keep the shared cache for the other connections in the same process.
+   const auto disabled = std::make_shared<Botan::TLS::Session_Manager_Noop>();
    std::shared_ptr<Botan::TLS::Session_Manager> sessions;
-   if(cfg.session_tickets.has_value() && *cfg.session_tickets == 0) {
-      sessions = std::make_shared<Botan::TLS::Session_Manager_Noop>();
-   } else if(!cfg.is_server()) {
+   if(!cfg.is_server()) {
       // A CLIENT must remember the tickets it is issued to resume on a later
       // connection of the same process (multi-session tests); the stateless
       // manager only encrypts server-side state and stores nothing.
@@ -1594,8 +1697,9 @@ int main(int argc, char* argv[]) {
          // one thing every connection shares: what an earlier connection
          // stored there meets this connection's policy.
          const auto connection_creds =
-            i < cfg.connection_configs.size() ? std::make_shared<Shim_Credentials>(connection_cfg) : creds;
-         run_tls_connection(connection_cfg, connection_creds, sessions, rng, i);
+            i < cfg.connection_configs.size() ? load_credentials(connection_cfg) : creds;
+         const auto& manager = connection_cfg.session_tickets == 0 ? disabled : sessions;
+         run_tls_connection(connection_cfg, connection_creds, manager, rng, i);
          if(!g_fail_reason.empty()) {
             break;
          }
@@ -1603,12 +1707,14 @@ int main(int argc, char* argv[]) {
    } catch(const Botan::TLS::TLS_Exception& e) {
       const std::string detail =
          std::string("TLS exception (alert ") + plzn::alert_name(static_cast<uint8_t>(e.type())) + "): " + e.what();
+      check_expectations();
       if(expect_handshake_failure || abandoned) {
          report_success(detail);
       }
       report_result(ShimResult::HandshakeFailed, detail);
    } catch(const ShimSocketError& e) {
       const std::string detail = std::string("socket error: ") + e.what();
+      check_expectations();
       if(expect_handshake_failure || abandoned) {
          report_success(detail);
       }
@@ -1619,6 +1725,7 @@ int main(int argc, char* argv[]) {
       // problem, so it is a handshake failure like a TLS_Exception -- a
       // negative test that expects the rejection passes on it.
       const std::string detail = std::string("decoding error: ") + e.what();
+      check_expectations();
       if(expect_handshake_failure || abandoned) {
          report_success(detail);
       }
@@ -1629,6 +1736,7 @@ int main(int argc, char* argv[]) {
       // authenticated-record rejection path, not the arbitrary catch-all
       // covered below.
       const std::string detail = std::string("authentication failure: ") + e.what();
+      check_expectations();
       if(expect_handshake_failure || abandoned) {
          report_success(detail);
       }
@@ -1638,12 +1746,9 @@ int main(int argc, char* argv[]) {
       report_result(ShimResult::LocalError, detail);
    }
 
+   check_expectations();
    if(expect_handshake_failure && !abandoned) {
       report_result(ShimResult::UnexpectedSuccess, "expected handshake to fail but it succeeded");
-   }
-   if(!g_fail_reason.empty()) {
-      // note_failure is only used for negotiated-parameter expectation mismatches.
-      report_result(ShimResult::ExpectationMismatch, g_fail_reason);
    }
    report_success();
 }

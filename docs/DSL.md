@@ -125,7 +125,7 @@ by the bundled shims are `botan`, `openssl`, `rustls`, `gnutls`, `wolfssl`,
 ### Syntax version
 
 The first statement of every test is `syntax MAJOR.MINOR`: the revision of
-this language the test requires. The current revision is `1.3`. Each test
+this language the test requires. The current revision is `1.4`. Each test
 carries its own declaration; there is no file-level default. Only comments
 and blank lines may precede it, and it appears once.
 
@@ -157,7 +157,9 @@ Revision 1.1 added the `uut` field `max_handshake_message_size` and the
 `psk_identity_hint`, `write_after_peer_close`,
 `use_ecc_point_compression` and `minimum_record_size`, the matcher
 `record_length` on `recv AppData`, and the value `none` for `verify_prefs`
-and `dtls_max_retransmissions`. A test that uses none of these may keep
+and `dtls_max_retransmissions`. Revision 1.4 added the `uut` fields
+`default_cipher_suites` and `dtls_deferred_timers` and the assertions
+`compatibility_ccs` and `certificate_requested`. A test that uses none of these may keep
 `syntax 1.0`.
 
 ### Credentials
@@ -201,6 +203,7 @@ Omitted options leave their defaults to the harness/shim unless stated below.
 | --- | --- |
 | `versions` | Version-name or version-matrix list; required; `$var` supported |
 | `cipher_suites` | Cipher-suite list; names or permitted wire values; `$var` supported |
+| `default_cipher_suites` | `bool` (since 1.4). Setting this to `true` excludes explicit `cipher_suites`. |
 | `curves` | Named-group list; names or permitted wire values; `$var` supported |
 | `signing_prefs`, `verify_prefs` | Signature-scheme lists |
 | `require_client_cert`, `request_client_cert`, `verify_peer` | `bool` |
@@ -222,6 +225,7 @@ Omitted options leave their defaults to the harness/shim unless stated below.
 | `compress_certificate`, `raw_public_key` | `bool` |
 | `server_certificate_types`, `client_certificate_types` | Lists of `x509` and/or `raw_public_key`, without duplicates |
 | `mtu`, `initial_timeout_ms`, `dtls_max_retransmissions`, `dtls_max_timeout_ms`, `dtls_flight_timeout_ms` | `u32` |
+| `dtls_deferred_timers` | `bool` (DTLS only, since 1.4) |
 | `dtls_max_hello_verify_requests` | `u32` |
 | `dtls_require_cookie`, `dtls_epoch0_restart` | `bool` |
 | `dtls_cookie_lifetime_s` | `u32`; seconds a cookie stays good, 0 for cookies that do not expire (since 1.2) |
@@ -999,6 +1003,8 @@ Assertions add checks to an otherwise successful outcome match:
 | `assert gcm_nonces_monotonic` | TLS 1.2 explicit GCM nonce ordering |
 | `assert max_datagram_size N` | DTLS datagram bound; positive u32 |
 | `assert new_session_tickets == N` | Observed ticket count; nonnegative integer |
+| `assert compatibility_ccs == N` | Number of dummy ChangeCipherSpec records received during TLS 1.3 |
+| `assert certificate_requested == true\|false` | Whether the TLS 1.0–1.2 server sent a CertificateRequest in the latest handshake |
 | `assert key_updates == N` | KeyUpdate messages received from the peer; nonnegative integer; TLS 1.3 or DTLS 1.3 |
 | `assert resumed == true\|false` | Actual resumption state |
 | `assert negotiated.cipher == SUITE` | Negotiated cipher suite |

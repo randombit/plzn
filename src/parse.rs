@@ -20,7 +20,7 @@ use crate::lex::{Tok, Token};
 /// reset MINOR, when a test that was valid stops parsing or changes meaning.
 /// There is one grammar: a test from another major revision is rejected, not
 /// parsed under its own rules.
-pub const SYNTAX_VERSION: (u32, u32) = (1, 3);
+pub const SYNTAX_VERSION: (u32, u32) = (1, 4);
 
 /// Whether a parser implementing `implemented` can run a test written against
 /// `declared`: the same major revision, and no newer minor revision.
@@ -1689,7 +1689,7 @@ impl<'a> Parser<'a> {
                              hello_request_after_app_data, require_client_cert_on_renegotiation, \
                              max_useless_records, session_ticket_lifetime, status_request, \
                              psk_identity_hint, write_after_peer_close, use_ecc_point_compression, \
-                             minimum_record_size",
+                             minimum_record_size, default_cipher_suites, dtls_deferred_timers",
                             other
                         ),
                     });

@@ -208,16 +208,20 @@ fn server_corpus_go() {
     run_corpus(&shim_path(GO_SHIM), &suite_dir("server"));
 }
 
-// suite/dtls/dtls12_* -- shim as SERVER or CLIENT, with each case selecting its
-// own certificate/PSK configuration. Botan, OpenSSL and LibreSSL (rustls has
-// no DTLS).
+// Files containing both DTLS versions have a dtls_ prefix. Run the entire
+// directory against Botan, including its explicit unsupported-version checks.
 #[test]
 #[ignore = "full conformance corpus; run with: cargo test --test shim_corpus -- --ignored"]
-fn dtls12_corpus() {
-    let files = suite_files_with_prefix("dtls", "dtls12_");
+fn dtls_corpus_botan() {
     if shim_built(BOTAN_SHIM) {
-        run_corpus_paths(&shim_path(BOTAN_SHIM), &files);
+        run_corpus(&shim_path(BOTAN_SHIM), &suite_dir("dtls"));
     }
+}
+
+#[test]
+#[ignore = "full conformance corpus; run with: cargo test --test shim_corpus -- --ignored"]
+fn dtls12_corpus_openssl() {
+    let files = suite_files_with_prefix("dtls", "dtls12_");
     if shim_built(OPENSSL_SHIM) {
         run_corpus_paths(&shim_path(OPENSSL_SHIM), &files);
     }

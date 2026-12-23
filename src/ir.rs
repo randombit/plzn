@@ -181,6 +181,17 @@ pub struct Program {
 }
 
 impl Program {
+    /// Whether the shim may need a trusted raw key for its peer.
+    pub fn peer_can_use_raw_key(&self) -> bool {
+        self.uut.as_ref().is_some_and(|u| {
+            let types = match self.subject {
+                Subject::Server => &u.client_certificate_types,
+                Subject::Client => &u.server_certificate_types,
+            };
+            u.raw_public_key || types.contains(&crate::tls::codec::CERT_TYPE_RAW_PUBLIC_KEY)
+        })
+    }
+
     /// Includes both preset declarations and occurrence-bound declarations.
     pub fn receive_configurations(&self) -> impl Iterator<Item = (MessageKind, &[FieldOverride])> {
         self.recv_matchers
@@ -247,6 +258,10 @@ pub enum Assert {
     /// the peer over the whole flow, whether an explicit `recv KeyUpdate` read
     /// them or they were taken up while another message was awaited.
     KeyUpdates(u32),
+    /// TLS 1.3 compatibility ChangeCipherSpec records consumed by the record layer.
+    CompatibilityCcs(u32),
+    /// Whether the server requested a client certificate in the latest handshake.
+    CertificateRequested(bool),
     /// `assert app_data_records == N`: exactly N application-data records
     /// arrived from the peer over the whole flow (every record of content type
     /// 23 the endpoint read, whether a `recv AppData` consumed it or not), so

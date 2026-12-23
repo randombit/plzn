@@ -6,7 +6,7 @@ plzn tls "client/tls12-does-not-offer-obsolete-key-exchange" {
   chain: [default]
   uut client { versions: [tls12] }
   xfail openssl "still offers finite-field DHE and RSA key-transport suites by default"
-  xfail botan "still offers finite-field DHE and RSA key-transport suites by default"
+  xfail botan "the shim adds all supported suites to the default cipher list"
   xfail gnutls "still offers finite-field DHE and RSA key-transport suites by default"
   xfail wolfssl "still offers finite-field DHE suites by default"
   xfail go "still offers RSA key-transport suites by default"
@@ -18,6 +18,21 @@ plzn tls "client/tls12-does-not-offer-obsolete-key-exchange" {
   }
   expect ok
   xfail libressl "still offers finite-field DHE and RSA key-transport suites by default"
+}
+
+plzn tls "client/tls12-does-not-offer-obsolete-key-exchange/default-cipher-suites" {
+  syntax 1.4
+  rfc 10015 section 2
+  rfc 10015 section 3
+  rfc 10015 section 4
+  chain: [default]
+  uut client { versions: [tls12] default_cipher_suites: true }
+  flow handshake {
+    recv ClientHello { lacks_obsolete_key_exchange: true }
+    send AppData
+    recv AppData
+  }
+  expect ok
 }
 
 plzn tls "client/tls12-does-not-offer-rc4" {

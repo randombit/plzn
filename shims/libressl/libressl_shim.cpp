@@ -813,9 +813,8 @@ void refuse_unsupported(const ShimConfig& cfg) {
    if(cfg.encrypt_then_mac.value_or(false)) {
       report_unsupported("encrypt_then_mac", "LibreSSL does not implement encrypt_then_mac");
    }
-   // LibreSSL's TLS 1.3 always runs in middlebox compatibility mode.
-   if(cfg.middlebox_compat.has_value() && !*cfg.middlebox_compat) {
-      report_unsupported("middlebox_compat", "LibreSSL always uses TLS 1.3 middlebox compatibility mode");
+   if(cfg.middlebox_compat.has_value() && (cfg.is_server() || !*cfg.middlebox_compat)) {
+      report_unsupported("middlebox_compat", "LibreSSL cannot force the server CCS or disable client compatibility mode");
    }
    if(cfg.raw_public_key ||
       std::any_of(cfg.server_certificate_types.begin(), cfg.server_certificate_types.end(),
