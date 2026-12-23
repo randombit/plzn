@@ -1,0 +1,83 @@
+# DTLS-SRTP sessions when the policy changes between two connections of one
+# process. The stream TLS cases, and why this is a library's choice, are in
+# server/tls_resumption_after_policy_change.plzn.
+
+# The session carries the protection profile it was negotiated
+# with. The server now takes a different profile only, so it does not resume.
+# The client still offers the old profile, the two have none in common, and
+# the full handshake completes without use_srtp.
+plzn tls "dtls12/resumption-after-policy-change/srtp-session-after-the-server-changes-profiles" {
+  syntax 1.3
+  rfc 5764 section 4.1.2
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    srtp_profiles: [srtp_aes128_cm_hmac_sha1_80]
+  }
+  peer { capabilities: [session_ticket] }
+  skip openssl "resumes; the application is to keep such sessions apart (session ID context)"
+
+  session initial {
+    flow handshake {
+      send ClientHello { +ext use_srtp = [srtp_aes128_cm_hmac_sha1_80] }
+      recv ServerHello { ext use_srtp == [srtp_aes128_cm_hmac_sha1_80] }
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    uut {
+      srtp_profiles: [srtp_aes128_cm_hmac_sha1_32]
+    }
+    flow handshake {
+      send ClientHello { +ext use_srtp = [srtp_aes128_cm_hmac_sha1_80] }
+      recv ServerHello { lacks_ext: use_srtp }
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == false
+  }
+}
+
+# The client's side of the same rule: it now offers a different profile only,
+# and does not offer the session that was made with the old one.
+plzn tls "dtls12/resumption-after-policy-change/srtp-session-after-the-client-changes-profiles" {
+  syntax 1.3
+  rfc 5764 section 4.1.2
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [dtls12]
+    srtp_profiles: [srtp_aes128_cm_hmac_sha1_80]
+  }
+  peer { capabilities: [session_ticket] }
+  skip openssl "offers the session whatever profile it was made with"
+
+  session initial {
+    flow handshake {
+      recv ClientHello { ext use_srtp == [srtp_aes128_cm_hmac_sha1_80] }
+      send ServerHello { +ext use_srtp = [srtp_aes128_cm_hmac_sha1_80] }
+      send AppData
+      recv AppData
+      close alert warning/close_notify
+    }
+    expect ok
+  }
+
+  session later {
+    uut {
+      srtp_profiles: [srtp_aes128_cm_hmac_sha1_32]
+    }
+    flow handshake {
+      recv ClientHello { ext use_srtp == [srtp_aes128_cm_hmac_sha1_32], ext session_ticket == raw "" }
+      send ServerHello { +ext use_srtp = [srtp_aes128_cm_hmac_sha1_32] }
+      send AppData
+      recv AppData
+    }
+    expect ok
+  }
+}

@@ -1,0 +1,17 @@
+# The client's side of server/tls13_minimum_record_size.plzn: a short record is
+# padded (RFC 8446 5.4) to 2048 bytes, and with the 16-byte tag is 2064.
+
+plzn tls "client/tls13-minimum-record-size/pads-a-short-record" {
+  syntax 1.3
+  rfc 8446 section 5.4
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [tls13]
+    minimum_record_size: 2048
+  }
+  flow handshake {
+    send AppData { size: 32, reply: 32 }
+    recv AppData { size: 32, record_length: 2064 }
+  }
+  expect ok
+}

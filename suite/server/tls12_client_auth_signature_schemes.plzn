@@ -1,0 +1,101 @@
+# A TLS 1.2 server whose policy accepts only signature schemes that TLS 1.2
+# cannot use. The three brainpool schemes here are defined for TLS 1.3 alone
+# (RFC 8734), so the CertificateRequest would have an empty
+# supported_signature_algorithms, which RFC 5246 7.4.4 does not allow. The
+# server cannot ask for a certificate at all, and what it does next follows
+# from whether it needs one.
+
+# It requires a client certificate and cannot ask for one: the handshake
+# fails.
+plzn tls "server/tls12-client-auth-signature-schemes/required-with-only-tls13-schemes" {
+  syntax 1.0
+  rfc 5246 section 7.4.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    verify_prefs: [ecdsa_brainpoolP256r1tls13_sha256, ecdsa_brainpoolP384r1tls13_sha384, ecdsa_brainpoolP512r1tls13_sha512]
+    require_client_cert: true
+  }
+  flow handshake {
+    send AppData
+    recv AppData
+  }
+  expect alert fatal/handshake_failure
+  expect alert fatal/internal_error if openssl
+}
+
+# It would take a client certificate but does not need one: the handshake
+# goes on without client authentication. The flow is written out to show
+# that no CertificateRequest comes between the ServerKeyExchange and the
+# ServerHelloDone.
+plzn tls "server/tls12-client-auth-signature-schemes/optional-with-only-tls13-schemes" {
+  syntax 1.0
+  rfc 5246 section 7.4.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    verify_prefs: [ecdsa_brainpoolP256r1tls13_sha256, ecdsa_brainpoolP384r1tls13_sha384, ecdsa_brainpoolP512r1tls13_sha512]
+    request_client_cert: true
+  }
+  flow {
+    send ClientHello
+    recv ServerHello
+    recv Certificate
+    recv ServerKeyExchange
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+  expect alert fatal/internal_error if openssl
+}
+
+# The same two with a policy that accepts no signature scheme at all. Again
+# there is nothing to put in supported_signature_algorithms, so no
+# CertificateRequest can be sent.
+plzn tls "server/tls12-client-auth-signature-schemes/required-with-no-schemes" {
+  syntax 1.3
+  rfc 5246 section 7.4.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    verify_prefs: none
+    require_client_cert: true
+  }
+  flow handshake {
+    send AppData
+    recv AppData
+  }
+  expect alert fatal/handshake_failure
+}
+
+plzn tls "server/tls12-client-auth-signature-schemes/optional-with-no-schemes" {
+  syntax 1.3
+  rfc 5246 section 7.4.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    verify_prefs: none
+    request_client_cert: true
+  }
+  flow {
+    send ClientHello
+    recv ServerHello
+    recv Certificate
+    recv ServerKeyExchange
+    recv ServerHelloDone
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
