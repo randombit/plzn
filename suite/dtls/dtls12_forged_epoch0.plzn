@@ -1,0 +1,101 @@
+# A bare handshake header for a Finished of length zero, parked at the
+# message_seq the client's Finished will have. A Finished has no empty
+# encoding. If the header is taken for a complete message, the slot is full
+# when the real Finished arrives under epoch 1, and that one is dropped as a
+# duplicate.
+#
+# The forged record has the highest record sequence number but one. Botan
+# does not let an epoch 0 record move its replay window, so the client's
+# next records are not shut out; dtls12/epoch0-window-tamper has that on its
+# own. OpenSSL and BoringSSL do move it. With a low record number they keep
+# the header instead and refuse the real Finished.
+plzn tls "dtls12/forged-epoch0/zero-length-finished-ahead-of-the-real-one" {
+  syntax 1.2
+  rfc 6347 section 4.1.2.7
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+  }
+  skip openssl "the forged record moves the replay window past the client's next records"
+  skip boringssl "the forged record moves the replay window past the client's next records"
+  flow handshake until send ClientKeyExchange {
+    send raw "16 fefd 0000 fffffffffffe 000c" + "14 000000 0003 000000 000000"
+    expect silence
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# The same header for a CertificateVerify, parked at the message_seq after the
+# ClientKeyExchange, which in this handshake is the Finished's. A
+# CertificateVerify has no empty encoding either, and here no other rule
+# stops the header: its type is one a client sends in this flight and nothing
+# is wrong with its epoch. If it is kept, the server reads a CertificateVerify
+# from a client it asked for no certificate, and the real Finished finds its
+# slot taken.
+plzn tls "dtls12/forged-epoch0/zero-length-certificate-verify-ahead-of-the-finished" {
+  syntax 1.2
+  rfc 6347 section 4.2.2
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+  }
+  flow handshake until send ClientKeyExchange {
+    send raw "16 fefd 0000 000000000020 000c" + "0f 000000 0003 000000 000000"
+    expect silence
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+  expect alert fatal/unexpected_message if openssl
+  expect alert fatal/unexpected_message if boringssl
+}
+
+# Application data at epoch 0 while a renegotiation is pending. It is dropped
+# before the check on application data during a handshake ever sees it:
+# nothing is answered or delivered, and the association still carries data
+# under epoch 1 with the renegotiation half done. OpenSSL takes no
+# application data at this point of a renegotiation, forged or not. More
+# forged records are in
+# dtls12/server-ignores-forged-epoch0-records-during-renegotiation.
+plzn tls "dtls12/forged-epoch0/application-data-during-a-renegotiation" {
+  syntax 1.2
+  rfc 6347 section 4.1.2.7
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    renegotiation: client
+    dtls_require_cookie: false
+  }
+  skip openssl "refuses application data at this point of a renegotiation"
+  flow handshake after recv Finished {
+    begin_renegotiation
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    send raw "17 fefd 0000 000000000032 0004" + "deadbeef"
+    expect silence
+    send AppData
+    recv AppData
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  assert app_data_records == 2
+  expect ok
+}

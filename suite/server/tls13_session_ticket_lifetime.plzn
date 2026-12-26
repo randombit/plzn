@@ -1,0 +1,61 @@
+# RFC 8446 4.6.1: a server "MUST NOT use any value greater than 604800
+# seconds (7 days)" for ticket_lifetime. Botan takes the lifetime from
+# Policy::session_ticket_lifetime, and a policy may ask for more than the
+# protocol allows, or for tickets that never expire (zero). The ticket on the
+# wire has to stay within seven days either way, and has to resume.
+
+# A policy lifetime of eight days.
+plzn tls "server/tls13-session-ticket-lifetime/eight-days-is-capped-at-seven" {
+  syntax 1.3
+  rfc 8446 section 4.6.1
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls13]
+    session_ticket_lifetime: 691200
+  }
+
+  session initial {
+    flow handshake {
+      recv NewSessionTicket { max_ticket_lifetime_hours: 168 }
+      close
+    }
+    expect ok
+  }
+
+  session resumed [resumes: initial] {
+    flow handshake {
+      send AppData
+      recv AppData
+    }
+    assert resumed == true
+    expect ok
+  }
+}
+
+# A policy lifetime of zero: tickets that never expire.
+plzn tls "server/tls13-session-ticket-lifetime/no-expiry-is-capped-at-seven-days" {
+  syntax 1.3
+  rfc 8446 section 4.6.1
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls13]
+    session_ticket_lifetime: 0
+  }
+
+  session initial {
+    flow handshake {
+      recv NewSessionTicket { max_ticket_lifetime_hours: 168 }
+      close
+    }
+    expect ok
+  }
+
+  session resumed [resumes: initial] {
+    flow handshake {
+      send AppData
+      recv AppData
+    }
+    assert resumed == true
+    expect ok
+  }
+}

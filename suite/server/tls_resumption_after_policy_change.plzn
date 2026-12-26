@@ -1,0 +1,333 @@
+# A server keeps the sessions and tickets it gave out, and its policy changes
+# under them. Before it resumes, the server checks the session against the
+# policy it has now: what the session was negotiated with, and what it says
+# about the client, has to be acceptable today. A session that is not gets a
+# full handshake under today's policy, as if it had not been offered.
+#
+# Each case makes one connection, then a second whose `uut` block changes
+# the policy, in the same server process. The client offers the session from
+# the first every time.
+#
+# Refusing is Botan's choice. OpenSSL resumes in every one of these cases:
+# there, keeping apart sessions made under different policies is left to the
+# application (the session ID context).
+
+# The session was made without a client certificate, and the server now
+# requires one. Resuming would let the client in unauthenticated. The server
+# runs a full handshake and asks for a certificate; the client has none, and
+# the handshake fails.
+plzn tls "server/resumption-after-policy-change/tls12-certless-session-once-client-auth-is-required" {
+  syntax 1.3
+  rfc 5077 section 3.4
+  chain: [default]
+  uut server {
+    versions: [tls12]
+  }
+  peer { capabilities: [session_ticket] }
+  skip openssl "resumes; the application is to keep such sessions apart (session ID context)"
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    uut {
+      require_client_cert: true
+    }
+    flow {
+      send ClientHello
+      recv ServerHello { resumed: false }
+      recv Certificate
+      recv ServerKeyExchange
+      recv CertificateRequest
+      recv ServerHelloDone
+      send Certificate { entries: 0 }
+      send ClientKeyExchange
+      send ChangeCipherSpec
+      send Finished
+      recv ChangeCipherSpec
+    }
+    expect alert fatal/handshake_failure
+  }
+}
+
+# The same change, and a client that has a certificate: it is taken through
+# a full handshake that authenticates it.
+plzn tls "server/resumption-after-policy-change/tls12-client-with-certificate-once-client-auth-is-required" {
+  syntax 1.3
+  rfc 5077 section 3.4
+  chain: [default]
+  client_chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+  }
+  peer { capabilities: [session_ticket] }
+  skip openssl "resumes; the application is to keep such sessions apart (session ID context)"
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    uut {
+      require_client_cert: true
+    }
+    flow {
+      send ClientHello
+      recv ServerHello { resumed: false }
+      recv Certificate
+      recv ServerKeyExchange
+      recv CertificateRequest
+      recv ServerHelloDone
+      send Certificate
+      send ClientKeyExchange
+      send CertificateVerify
+      send ChangeCipherSpec
+      send Finished
+      recv NewSessionTicket
+      recv ChangeCipherSpec
+      recv Finished
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == false
+  }
+}
+
+# TLS 1.3: the PSK from the unauthenticated session is not selected. The
+# full handshake asks for a certificate and fails with certificate_required
+# when the client sends none.
+plzn tls "server/resumption-after-policy-change/tls13-unauthenticated-session-once-client-auth-is-required" {
+  syntax 1.3
+  rfc 8446 section 4.6.1
+  chain: [default]
+  uut server {
+    versions: [tls13]
+  }
+  skip openssl "resumes; the application is to keep such sessions apart (session ID context)"
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    uut {
+      require_client_cert: true
+    }
+    flow {
+      send ClientHello
+      recv ServerHello { lacks_ext: pre_shared_key }
+      recv EncryptedExtensions
+      recv CertificateRequest
+      recv Certificate
+      recv CertificateVerify
+      recv Finished
+      send Certificate { entries: 0 }
+      send Finished
+      send AppData
+      recv AppData
+    }
+    expect alert fatal/certificate_required
+  }
+}
+
+# TLS 1.3, and a client that has a certificate.
+plzn tls "server/resumption-after-policy-change/tls13-client-with-certificate-once-client-auth-is-required" {
+  syntax 1.3
+  rfc 8446 section 4.6.1
+  chain: [default]
+  client_chain: [ecdsa_p256]
+  uut server {
+    versions: [tls13]
+  }
+  skip openssl "resumes; the application is to keep such sessions apart (session ID context)"
+
+  session initial {
+    flow handshake {
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    uut {
+      require_client_cert: true
+    }
+    flow {
+      send ClientHello
+      recv ServerHello { lacks_ext: pre_shared_key }
+      recv EncryptedExtensions
+      recv CertificateRequest
+      recv Certificate
+      recv CertificateVerify
+      recv Finished
+      send Certificate
+      send CertificateVerify
+      send Finished
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == false
+  }
+}
+
+# The session's client authenticated with a raw public key, and the server
+# now accepts X.509 certificates only. The identity in the session is of a
+# kind the server no longer takes, so the PSK is not selected. The client
+# offers both types, the server asks for a certificate, and the client has
+# none to give.
+plzn tls "server/resumption-after-policy-change/tls13-raw-public-key-session-once-only-x509-is-accepted" {
+  syntax 1.3
+  rfc 7250 section 4.1
+  chain: [default]
+  client_chain: [ecdsa_p256]
+  uut server {
+    versions: [tls13]
+    require_client_cert: true
+    client_certificate_types: [raw_public_key]
+  }
+  peer { capabilities: [offer_rpk] }
+  skip openssl "resumes; the application is to keep such sessions apart (session ID context)"
+
+  session initial {
+    flow handshake {
+      send ClientHello {
+        -ext server_certificate_type
+        +ext client_certificate_type = [raw_public_key]
+      }
+      recv EncryptedExtensions { ext client_certificate_type == raw_public_key }
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    uut {
+      client_certificate_types: [x509]
+    }
+    flow {
+      send ClientHello {
+        -ext server_certificate_type
+        +ext client_certificate_type = [raw_public_key, x509]
+      }
+      recv ServerHello { lacks_ext: pre_shared_key }
+      recv EncryptedExtensions
+      recv CertificateRequest
+      recv Certificate
+      recv CertificateVerify
+      recv Finished
+      send Certificate { entries: 0 }
+      send Finished
+      send AppData
+      recv AppData
+    }
+    expect alert fatal/certificate_required
+  }
+}
+
+# The session used AES-128-GCM, and the server now allows AES-256-GCM only.
+# It does not resume, and the full handshake picks the suite it allows.
+plzn tls "server/resumption-after-policy-change/tls12-session-with-a-suite-no-longer-allowed" {
+  syntax 1.3
+  rfc 5246 section 7.4.1.2
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    cipher_suites: [ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]
+  }
+  peer { capabilities: [session_ticket] }
+  skip openssl "resumes; the application is to keep such sessions apart (session ID context)"
+
+  session initial {
+    flow handshake {
+      recv ServerHello { cipher_suite: ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 }
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    uut {
+      cipher_suites: [ECDHE_ECDSA_WITH_AES_256_GCM_SHA384]
+    }
+    flow handshake {
+      recv ServerHello { resumed: false, cipher_suite: ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 }
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == false
+  }
+}
+
+# The other direction: a change that does not make the session unacceptable.
+# The session was negotiated with encrypt-then-MAC, and the server has since
+# stopped offering it to new sessions. The session still resumes, and it
+# keeps encrypt-then-MAC. RFC 7366 3.1 forbids going back to MAC-then-encrypt
+# when a session is renegotiated; Botan holds a resumption to the same rule.
+plzn tls "server/resumption-after-policy-change/tls12-encrypt-then-mac-kept-after-the-server-disables-it" {
+  syntax 1.3
+  rfc 7366 section 3.1
+  chain: [default]
+  uut server {
+    versions: [tls12]
+    encrypt_then_mac: true
+  }
+  peer { capabilities: [cbc, session_ticket] }
+  skip openssl "resumes without encrypt_then_mac once it is turned off"
+
+  session initial {
+    flow handshake {
+      send ClientHello { +ext encrypt_then_mac }
+      recv ServerHello { has_ext: encrypt_then_mac }
+      send AppData
+      recv AppData
+      close
+    }
+    expect ok
+    assert resumed == false
+  }
+
+  session again [resumes: initial] {
+    uut {
+      encrypt_then_mac: false
+    }
+    flow handshake {
+      send ClientHello { +ext encrypt_then_mac }
+      recv ServerHello { has_ext: encrypt_then_mac }
+      send AppData
+      recv AppData
+    }
+    expect ok
+    assert resumed == true
+  }
+}

@@ -4,7 +4,7 @@
 # arriving in the middle of the renegotiation is a harder case and not one
 # every library survives: OpenSSL and LibreSSL take the old Finished, which
 # has the message sequence of the new one, for a Finished without a
-# ChangeCipherSpec and answer unexpected_message. Botan's own data has it.
+# ChangeCipherSpec and answer unexpected_message. It is the next case.
 plzn tls "dtls12/reneg-delayed-finished" {
   syntax 1.0
   rfc 6347 section 4.2.2
@@ -32,4 +32,41 @@ plzn tls "dtls12/reneg-delayed-finished" {
     recv AppData
   }
   expect ok
+}
+
+# The copy arrives in the middle of the renegotiation. Its Finished travels in
+# epoch 1, the epoch the renegotiation runs in, and has the message sequence
+# the Finished of the new handshake will have, so reassembly would keep it as
+# that message and deliver it ahead of the ChangeCipherSpec. A Finished in an
+# epoch that was already current when the handshake began cannot belong to it
+# and is dropped; the renegotiation completes.
+plzn tls "dtls12/reneg-delayed-finished-mid-renegotiation" {
+  syntax 1.0
+  rfc 6347 section 4.2.2
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_require_cookie: false
+    renegotiation: client
+  }
+  flow handshake after send Finished {
+    hold_retransmit
+    recv ChangeCipherSpec
+    recv Finished
+    begin_renegotiation
+    send ClientHello
+    recv ServerHello
+    recv ServerHelloDone
+    release_flight
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
+  expect alert fatal/unexpected_message if openssl
+  expect alert fatal/unexpected_message if libressl
 }

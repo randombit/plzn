@@ -1,0 +1,19 @@
+# A client with Policy::use_ecc_point_compression lists
+# ansiX962_compressed_prime ahead of uncompressed. The server's side is
+# server/tls_ecc_point_compression.plzn.
+plzn tls "client/ecc-point-compression/tls12-prefers-compressed-points" {
+  syntax 1.3
+  rfc 8422 section 5.1.2
+  chain: [ecdsa_p256]
+  uut client {
+    versions: [tls12]
+    curves: [secp256r1]
+    use_ecc_point_compression: true
+  }
+  flow handshake {
+    recv ClientHello { ext ec_point_formats == raw "020100" }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

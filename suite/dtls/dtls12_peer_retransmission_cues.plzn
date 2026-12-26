@@ -1,7 +1,6 @@
 # RFC 6347 4.2.4 has an endpoint send its flight again when the peer
 # retransmits the flight before it. That cue costs the peer one datagram, so
-# what it can draw has limits, and the two cases here are on either side of
-# them.
+# what it can draw has limits, and the cases here are on either side of them.
 
 # The handshake is over and the server's final flight keeps getting lost. Each
 # retransmission of the client's final flight carries a Finished under the
@@ -52,4 +51,73 @@ plzn tls "dtls12/server-gives-up-while-client-hello-is-retransmitted" {
     }
   }
   expect timeout
+}
+
+# RFC 6347 4.2.4 has the server send its flight again when the client
+# retransmits the ClientHello before it. That ClientHello is unauthenticated,
+# so it must not draw a flight per datagram for ever: with a limit of three
+# retransmissions, three are answered and the next twenty draw nothing. A new
+# flight brings a new allowance, as it does for the timer.
+plzn tls "dtls12/server-bounds-flights-drawn-by-retransmitted-client-hello" {
+  syntax 1.2
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_max_retransmissions: 3
+  }
+  skip openssl "does not send its flight again when the ClientHello is retransmitted"
+  flow handshake after recv ServerHelloDone {
+    repeat 3 {
+      retransmit_flight
+      expect_retransmit
+    }
+    repeat 20 {
+      retransmit_flight
+    }
+    expect silence
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    retransmit_flight
+    expect_retransmit
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# The same with no limit on timer retransmissions
+# (Policy::dtls_maximum_retransmissions is unset). That is a statement about
+# the server's own timer. It must not become "answer every retransmitted
+# ClientHello": the allowance falls back to the default of twelve, and the
+# next twenty draw nothing.
+plzn tls "dtls12/server-bounds-flights-drawn-when-the-timer-has-no-limit" {
+  syntax 1.3
+  rfc 6347 section 4.2.4
+  chain: [ecdsa_p256]
+  uut server {
+    versions: [dtls12]
+    dtls_max_retransmissions: none
+  }
+  flow handshake after recv ServerHelloDone {
+    repeat 12 {
+      retransmit_flight
+      expect_retransmit
+    }
+    repeat 20 {
+      retransmit_flight
+    }
+    expect silence
+    send ClientKeyExchange
+    send ChangeCipherSpec
+    send Finished
+    recv ChangeCipherSpec
+    recv Finished
+    send AppData
+    recv AppData
+  }
+  expect ok
 }
