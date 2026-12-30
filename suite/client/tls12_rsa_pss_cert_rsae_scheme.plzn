@@ -1,0 +1,22 @@
+# The TLS 1.2 form of tls13_rsa_pss_cert_rsae_scheme.plzn: RFC 8446 4.2.3 defines
+# the RSASSA-PSS schemes for TLS 1.2 too, with the same tie to the certificate's
+# OID, and the ServerKeyExchange signature carries the scheme.
+plzn tls "client/tls12-rsa-pss-cert-rsae-scheme" {
+  syntax 1.0
+  rfc 8446 section 4.2.3
+  chain: [rsa_pss]
+  uut client {
+    versions: [tls12]
+    verify_prefs: [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  peer { capabilities: [ecdhe_rsa] }
+  matrix {
+    scheme in [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  flow handshake {
+    recv ClientHello { signature_algorithms: [$scheme] }
+    send ServerKeyExchange { signature_scheme: $scheme }
+  }
+  expect alert fatal/illegal_parameter
+  expect alert fatal/decode_error if boringssl
+}

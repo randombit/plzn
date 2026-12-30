@@ -72,3 +72,22 @@ plzn tls "server/tls13-rsapss-signatures/rsa_pss_pss_sha512" {
   }
   expect ok
 }
+
+# As the rsa_pss_rsae_* cases above, with a server whose policy allows the
+# scheme: only the certificate's OID stands between it and the signature.
+plzn tls "server/tls13-rsapss-signatures/rsae-allowed-by-policy" {
+  syntax 1.0
+  rfc 8446 section 4.2.3
+  chain: [rsa_pss]
+  uut server {
+    versions: [tls13]
+    signing_prefs: [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  matrix {
+    scheme in [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  flow handshake {
+    send ClientHello { +ext signature_algorithms = [$scheme] }
+  }
+  expect alert fatal/handshake_failure
+}

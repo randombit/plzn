@@ -585,7 +585,6 @@ plzn tls "server/tls13-certificate-verify/pss-key-rsa_pss_pss_sha512-works" {
 plzn tls "server/tls13-certificate-verify/pss-key-rsa_pss_rsae_sha256-is-refused" {
   syntax 1.0
   rfc 8446 section 4.4.3
-  xfail botan "accepts rsa_pss_rsae with an id-RSASSA-PSS client key"
   uut server { versions: [tls13], require_client_cert: true }
   chain: [rsa_2048]
   client_chain: [rsa_2048]
@@ -609,7 +608,6 @@ plzn tls "server/tls13-certificate-verify/pss-key-rsa_pss_rsae_sha256-is-refused
 plzn tls "server/tls13-certificate-verify/pss-key-rsa_pss_rsae_sha384-is-refused" {
   syntax 1.0
   rfc 8446 section 4.4.3
-  skip botan "no rsa_pss_pss_* signature schemes: an id-RSASSA-PSS client key cannot be verified"
   skip rustls "ring lists no rsa_pss_pss_* scheme in its CertificateRequest: an id-RSASSA-PSS client key cannot be verified"
   uut server { versions: [tls13], require_client_cert: true }
   chain: [rsa_2048]
@@ -634,7 +632,6 @@ plzn tls "server/tls13-certificate-verify/pss-key-rsa_pss_rsae_sha384-is-refused
 plzn tls "server/tls13-certificate-verify/pss-key-rsa_pss_rsae_sha512-is-refused" {
   syntax 1.0
   rfc 8446 section 4.4.3
-  skip botan "no rsa_pss_pss_* signature schemes: an id-RSASSA-PSS client key cannot be verified"
   skip rustls "ring lists no rsa_pss_pss_* scheme in its CertificateRequest: an id-RSASSA-PSS client key cannot be verified"
   uut server { versions: [tls13], require_client_cert: true }
   chain: [rsa_2048]
@@ -659,7 +656,6 @@ plzn tls "server/tls13-certificate-verify/pss-key-rsa_pss_rsae_sha512-is-refused
 plzn tls "server/tls13-certificate-verify/pss-key-rsa_pkcs1_sha256-is-refused" {
   syntax 1.0
   rfc 8446 section 4.4.3
-  skip botan "no rsa_pss_pss_* signature schemes: an id-RSASSA-PSS client key cannot be verified"
   skip rustls "ring lists no rsa_pss_pss_* scheme in its CertificateRequest: an id-RSASSA-PSS client key cannot be verified"
   uut server { versions: [tls13], require_client_cert: true }
   chain: [rsa_2048]

@@ -1,0 +1,45 @@
+# RFC 8446 4.2.3: a public key carried under the id-RSASSA-PSS OID belongs to the
+# rsa_pss_pss_* schemes; rsa_pss_rsae_* needs the rsaEncryption OID. The server's
+# signature verifies and the client offered its scheme, so the only thing wrong
+# is the pairing of scheme and certificate (Botan GH #6301).
+plzn tls "client/tls13-rsa-pss-cert-rsae-scheme" {
+  syntax 1.0
+  rfc 8446 section 4.2.3
+  chain: [rsa_pss]
+  uut client {
+    versions: [tls13]
+    verify_prefs: [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  matrix {
+    scheme in [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  flow handshake {
+    recv ClientHello { signature_algorithms: [$scheme] }
+    send CertificateVerify { algorithm: $scheme }
+    wait 300ms
+  }
+  expect alert fatal/illegal_parameter
+  expect alert fatal/decode_error if boringssl
+}
+
+# RFC 8446 4.2.3 words the OID rule for X.509 certificates, but it defines
+# rsa_pss_rsae_* as the schemes "with public key OID rsaEncryption", and a raw
+# public key carries that OID too.
+plzn tls "client/tls13-rsa-pss-raw-public-key-rsae-scheme" {
+  syntax 1.0
+  rfc 8446 section 4.2.3
+  chain: [rsa_pss]
+  uut client {
+    versions: [tls13]
+    server_certificate_types: [raw_public_key]
+    verify_prefs: [rsa_pss_rsae_sha256]
+  }
+  peer { capabilities: [offer_rpk] }
+  flow handshake {
+    recv ClientHello { ext server_certificate_type == [raw_public_key] }
+    send CertificateVerify { algorithm: rsa_pss_rsae_sha256 }
+    wait 300ms
+  }
+  expect alert fatal/illegal_parameter
+  expect alert fatal/decode_error if boringssl
+}

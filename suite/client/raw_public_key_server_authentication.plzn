@@ -32,6 +32,23 @@ plzn tls "client/tls13-raw-public-key-server-authentication" {
   expect ok
 }
 
+plzn tls "client/tls13-rsa-raw-public-key-server-authentication" {
+  syntax 1.0
+  rfc 7250 section 4.2
+  chain: [rsa_2048]
+  uut client {
+    versions: [tls13]
+    server_certificate_types: [raw_public_key]
+  }
+  peer { capabilities: [offer_rpk] }
+  flow handshake {
+    recv ClientHello { ext server_certificate_type == [raw_public_key] }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
 plzn tls "client/tls12-raw-public-key-offer-selects-x509" {
   syntax 1.0
   rfc 7250 section 4.2

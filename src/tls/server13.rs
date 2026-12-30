@@ -1965,9 +1965,10 @@ impl Tls13Server {
         // RFC 8446 4.2.3 / 4.4.3: the scheme MUST be one the client listed in
         // signature_algorithms that our key can produce (RSA keys sign with
         // RSA-PSS only; ECDSA keys with the scheme of their curve; Ed25519).
-        // `algorithm` is the wire label; signing still uses a scheme this key
-        // can produce. This makes unknown/GREASE and key-mismatch labels
-        // expressible without asking the crypto backend to implement them.
+        // `algorithm` is the wire label; signing uses it too when the private
+        // key can, and otherwise a scheme of the key's own. This makes
+        // unknown/GREASE and key-mismatch labels expressible without asking
+        // the crypto backend to implement them.
         let cv_overrides =
             collect_overrides(&self.cfg.send_overrides, MessageKind::CertificateVerify);
         let forced_label =
@@ -1984,14 +1985,15 @@ impl Tls13Server {
                     ("signature", FieldValue::Bytes(v)) => Some(v.clone()),
                     _ => None,
                 });
-        // A label the key can produce also picks the signing scheme; a known
-        // scheme it cannot (another curve's or ML-DSA parameter set's)
-        // relabels a signature made with the key's own scheme.
+        // A label the key can produce also picks the signing scheme, including
+        // an RSA scheme its certificate's OID rules out (rsa_pss_rsae_* under
+        // id-RSASSA-PSS); a known scheme it cannot (another curve's or ML-DSA
+        // parameter set's) relabels a signature made with the key's own scheme.
         let private_key = self.private_key.as_ref().ok_or(TlsError::Internal(
             "cannot send CertificateVerify with chain: []",
         ))?;
         let forced_scheme = match forced_label.and_then(SignatureScheme::from_wire_value) {
-            Some(scheme) if private_key.supports_scheme(scheme) => Some(scheme),
+            Some(scheme) if private_key.can_sign_on_request(scheme) => Some(scheme),
             Some(_) => Some(private_key.default_signature_scheme()),
             None => None,
         };

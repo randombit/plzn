@@ -95,6 +95,11 @@ void note_failure(const std::string& reason) {
    }
 }
 
+// Whether a signing_prefs / verify_prefs list names an rsa_pss_rsae_* scheme.
+bool names_rsa_pss_rsae(const std::vector<uint16_t>& prefs) {
+   return std::any_of(prefs.begin(), prefs.end(), [](uint16_t id) { return id >= 0x0804 && id <= 0x0806; });
+}
+
 // -------------------------------------------------------------------------
 // Policy
 // -------------------------------------------------------------------------
@@ -612,11 +617,16 @@ class Shim_Credentials final : public Botan::Credentials_Manager {
          // Botan has no rsa_pss_pss_* signature schemes: an id-RSASSA-PSS chain
          // can never be signed with correctly, so it is never selected (the
          // startup check refuses the case when nothing else is available).
+         // The exception is a server whose signing_prefs name rsa_pss_rsae_*:
+         // the case then asks whether Botan signs with a scheme the
+         // certificate rules out, so Botan has to be handed the chain.
          auto drop_pss = [](std::vector<LoadedChain>& v) {
             v.erase(std::remove_if(v.begin(), v.end(), [](const LoadedChain& c) { return c.key_type == "rsa_pss"; }),
                     v.end());
          };
-         drop_pss(m_server_chains);
+         if(!names_rsa_pss_rsae(cfg.signing_prefs)) {
+            drop_pss(m_server_chains);
+         }
          drop_pss(m_client_chains);
          if(!cfg.credentials.trust_file.empty()) {
             for(const auto& cert : read_chain(cfg.credentials.trust_file)) {
@@ -1535,9 +1545,12 @@ void validate_config(const ShimConfig& cfg, uint32_t connection_index) {
    // T3: Botan has no rsa_pss_pss_* signature schemes (RFC 8446 4.2.3), so a
    // certificate carrying an id-RSASSA-PSS key can be neither verified (as
    // the client) nor used to sign (as the server): refuse, do not fail.
+   // Botan must still never pair such a key with rsa_pss_rsae_* (its GH
+   // #6301), so a case that allows those schemes by name is about that pairing
+   // and runs.
    // A shim CLIENT: plzn's server may present any of the listed key types;
    // refuse only when Botan can verify none of them.
-   if(!cfg.requires_server_keys.empty() &&
+   if(!names_rsa_pss_rsae(cfg.verify_prefs) && !cfg.requires_server_keys.empty() &&
       std::all_of(cfg.requires_server_keys.begin(), cfg.requires_server_keys.end(), [](const std::string& k) {
          return k == "rsa_pss";
       })) {
@@ -1547,7 +1560,7 @@ void validate_config(const ShimConfig& cfg, uint32_t connection_index) {
    }
    // A shim SERVER with chains: refuse only when every chain is id-RSASSA-PSS
    // (a PSS chain among others is simply never selected).
-   if(cfg.is_server() && !cfg.credentials.chains.empty()) {
+   if(cfg.is_server() && !names_rsa_pss_rsae(cfg.signing_prefs) && !cfg.credentials.chains.empty()) {
       try {
          bool all_pss = true;
          for(const auto& ch : cfg.credentials.chains) {
