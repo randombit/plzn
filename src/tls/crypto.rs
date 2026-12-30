@@ -3401,6 +3401,20 @@ impl PrivateKey {
         ) || matches!(self.inner.as_ref(), PrivateKeyInner::MlDsa(k) if k.level().scheme() == scheme)
     }
 
+    /// True when a test that names `scheme` outright gets a real signature
+    /// under it. Wider than `supports_scheme` for RSA: both key kinds hold the
+    /// same private key and only the certificate's OID says which schemes it
+    /// may be used with, so an id-RSASSA-PSS key can be made to sign
+    /// rsa_pss_rsae_* or PKCS#1 v1.5 (and an rsaEncryption key rsa_pss_pss_*).
+    /// The peer must refuse those pairs for the pairing itself (RFC 8446
+    /// 4.2.3), which only a signature that verifies can show.
+    pub fn can_sign_on_request(&self, scheme: SignatureScheme) -> bool {
+        match self.inner.as_ref() {
+            PrivateKeyInner::Rsa(_) | PrivateKeyInner::RsaPss(_) => scheme.is_rsa(),
+            _ => self.supports_scheme(scheme),
+        }
+    }
+
     /// The TLS 1.3 CertificateVerify schemes this key can use, in the order the
     /// server prefers them (RSA-PSS only for RSA keys: RFC 8446 4.2.3 forbids
     /// PKCS#1 v1.5 in CertificateVerify).
@@ -5532,6 +5546,38 @@ mod tls12_key_kind_tests {
         let sk = PrivateKey::from_pkcs8_der(&bundle.key_pkcs8_der).expect("pkcs8");
         let pk = PublicKey::from_certificate_der(&bundle.cert_der).expect("cert");
         (sk, pk)
+    }
+
+    #[test]
+    fn an_rsa_key_signs_on_request_with_schemes_its_oid_rules_out() {
+        use SignatureScheme as S;
+        let msg = b"wrong oid, right math";
+        let (rsae, _) = key_of(KeyType::Rsa2048);
+        let (pss, _) = key_of(KeyType::RsaPss);
+        // The same public key under the other OID, to check the math apart
+        // from the pairing rule.
+        let as_rsae = |sk: &PrivateKey| match sk.public_key().inner {
+            PublicKeyInner::Rsa(k) | PublicKeyInner::RsaPss(k) => PublicKey {
+                inner: PublicKeyInner::Rsa(k),
+            },
+            _ => unreachable!("an RSA key"),
+        };
+        for scheme in [
+            S::RsaPssRsaeSha256,
+            S::RsaPssRsaeSha384,
+            S::RsaPssRsaeSha512,
+        ] {
+            assert!(pss.can_sign_on_request(scheme) && !pss.supports_scheme(scheme));
+            let sig = pss.sign(scheme, msg).expect("sign");
+            as_rsae(&pss).verify_tls13(scheme, msg, &sig).expect("math");
+            assert!(pss.public_key().verify_tls13(scheme, msg, &sig).is_err());
+        }
+        assert!(rsae.can_sign_on_request(S::RsaPssPssSha384));
+        assert!(!rsae.supports_scheme(S::RsaPssPssSha384));
+        assert!(!pss.can_sign_on_request(S::EcdsaSecp256r1Sha256));
+        let (p256, _) = key_of(KeyType::EcdsaP256);
+        assert!(!p256.can_sign_on_request(S::RsaPssRsaeSha256));
+        assert!(!p256.can_sign_on_request(S::EcdsaSecp384r1Sha384));
     }
 
     #[test]

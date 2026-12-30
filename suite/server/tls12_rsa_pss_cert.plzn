@@ -16,3 +16,84 @@ plzn tls "server/tls12-rsa-pss-cert" {
   }
   expect ok
 }
+
+# The server's policy allows the scheme, so only the certificate's OID stands
+# between it and an rsa_pss_rsae_* signature it must not make.
+plzn tls "server/tls12-rsa-pss-cert-rsae-only-client" {
+  syntax 1.0
+  rfc 8446 section 4.2.3
+  chain: [rsa_pss]
+  uut server {
+    versions: [tls12]
+    signing_prefs: [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  peer { capabilities: [ecdhe_rsa] }
+  matrix {
+    scheme in [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  flow handshake {
+    send ClientHello { +ext signature_algorithms = [$scheme] }
+  }
+  expect alert fatal/handshake_failure
+}
+
+# RFC 4055 1.2: "the certificate user MUST only use the certified RSA public key
+# for RSASSA-PSS operations", which rules out static RSA key exchange. The
+# signing_prefs only make the Botan shim load the chain.
+plzn tls "server/tls12-rsa-pss-cert-static-rsa" {
+  syntax 1.0
+  rfc 4055 section 1.2
+  chain: [rsa_pss]
+  uut server {
+    versions: [tls12]
+    signing_prefs: [rsa_pss_rsae_sha256]
+    cipher_suites: [RSA_WITH_AES_128_GCM_SHA256]
+  }
+  flow handshake {
+    send ClientHello { cipher_suites: [RSA_WITH_AES_128_GCM_SHA256] }
+  }
+  expect alert fatal/handshake_failure
+}
+
+# The same server with an rsaEncryption certificate.
+plzn tls "server/tls12-rsa-pss-cert-static-rsa-control" {
+  syntax 1.0
+  rfc 4055 section 1.2
+  chain: [rsa_2048]
+  uut server {
+    versions: [tls12]
+    signing_prefs: [rsa_pss_rsae_sha256]
+    cipher_suites: [RSA_WITH_AES_128_GCM_SHA256]
+  }
+  flow handshake {
+    send ClientHello { cipher_suites: [RSA_WITH_AES_128_GCM_SHA256] }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}
+
+# Both sides prefer ECDHE_RSA, but the id-RSASSA-PSS certificate has no scheme
+# the client accepts, so the server has to use its ECDSA chain.
+plzn tls "server/tls12-rsa-pss-cert-falls-back-to-ecdsa-chain" {
+  syntax 1.0
+  rfc 8446 section 4.2.3
+  chain: [rsa_pss, ecdsa_p256]
+  uut server {
+    versions: [tls12]
+    signing_prefs: [rsa_pss_rsae_sha256, ecdsa_secp256r1_sha256]
+    cipher_suites: [ECDHE_RSA_WITH_AES_128_GCM_SHA256, ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]
+  }
+  flow handshake {
+    send ClientHello {
+      cipher_suites: [ECDHE_RSA_WITH_AES_128_GCM_SHA256, ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]
+      +ext supported_groups = [x25519, secp256r1]
+      +ext signature_algorithms = [rsa_pss_rsae_sha256, ecdsa_secp256r1_sha256]
+    }
+    recv ServerHello { cipher_suite: ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 }
+    recv Certificate { leaf_key: ecdsa_p256 }
+    send AppData
+    recv AppData
+  }
+  expect ok
+}

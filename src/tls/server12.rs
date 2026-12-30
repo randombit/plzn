@@ -1142,7 +1142,8 @@ impl Tls12Server {
         // Overrides: `named_group` forces the ECDHE group (one the client did not
         // offer is the negative; a value plzn cannot generate keeps the selected
         // group's point and only relabels the curve), `signature_scheme` forces
-        // a known scheme (and signs with it), while an unknown/GREASE value
+        // a known scheme (and signs with it, even an RSA scheme the
+        // certificate's OID rules out), while an unknown/GREASE value
         // only relabels the signature made with the normally selected scheme.
         let mut wire_group = self.ecdhe_group.wire_value();
         let mut label_group = wire_group;
@@ -1163,7 +1164,7 @@ impl Tls12Server {
                 ("signature_scheme", crate::ir::FieldValue::U16(w)) => {
                     signature_label = Some(*w);
                     if let Some(scheme) = SignatureScheme::from_wire_value(*w) {
-                        if !self.private_key.signature_schemes().contains(&scheme) {
+                        if !self.private_key.can_sign_on_request(scheme) {
                             return Err(TlsError::Internal(
                                 "signature_scheme: the server's key cannot sign with that scheme",
                             ));

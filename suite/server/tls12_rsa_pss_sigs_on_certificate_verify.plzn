@@ -411,7 +411,6 @@ plzn tls "server/tls12-rsa-pss-sigs-on-certificate-verify/id-rsassa-pss-client-k
 plzn tls "server/tls12-rsa-pss-sigs-on-certificate-verify/pss-key-rsa_pss_rsae_sha256" {
   syntax 1.0
   rfc 8446 section 4.2.3
-  skip botan "no rsa_pss_pss_* signature schemes: an id-RSASSA-PSS client key cannot be verified"
   skip rustls "ring lists no rsa_pss_pss_* scheme in its CertificateRequest: an id-RSASSA-PSS client key cannot be verified"
   uut server {
     versions: [tls12], require_client_cert: true
@@ -439,7 +438,6 @@ plzn tls "server/tls12-rsa-pss-sigs-on-certificate-verify/pss-key-rsa_pss_rsae_s
 plzn tls "server/tls12-rsa-pss-sigs-on-certificate-verify/pss-key-rsa_pss_rsae_sha384" {
   syntax 1.0
   rfc 8446 section 4.2.3
-  skip botan "no rsa_pss_pss_* signature schemes: an id-RSASSA-PSS client key cannot be verified"
   skip rustls "ring lists no rsa_pss_pss_* scheme in its CertificateRequest: an id-RSASSA-PSS client key cannot be verified"
   uut server {
     versions: [tls12], require_client_cert: true
@@ -467,7 +465,6 @@ plzn tls "server/tls12-rsa-pss-sigs-on-certificate-verify/pss-key-rsa_pss_rsae_s
 plzn tls "server/tls12-rsa-pss-sigs-on-certificate-verify/pss-key-rsa_pss_rsae_sha512" {
   syntax 1.0
   rfc 8446 section 4.2.3
-  skip botan "no rsa_pss_pss_* signature schemes: an id-RSASSA-PSS client key cannot be verified"
   skip rustls "ring lists no rsa_pss_pss_* scheme in its CertificateRequest: an id-RSASSA-PSS client key cannot be verified"
   uut server {
     versions: [tls12], require_client_cert: true
@@ -591,7 +588,6 @@ plzn tls "server/tls12-rsa-pss-sigs-on-certificate-verify/pss-key-rsa_pss_pss_sh
 plzn tls "server/tls12-rsa-pss-sigs-on-certificate-verify/pss-key-pkcs1-signature" {
   syntax 1.0
   rfc 8446 section 4.2.3
-  skip botan "no rsa_pss_pss_* signature schemes: an id-RSASSA-PSS client key cannot be verified"
   skip rustls "ring lists no rsa_pss_pss_* scheme in its CertificateRequest: an id-RSASSA-PSS client key cannot be verified"
   uut server {
     versions: [tls12], require_client_cert: true

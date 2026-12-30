@@ -1,0 +1,20 @@
+# The DTLS 1.2 form of suite/client/tls12_rsa_pss_cert_rsae_scheme.plzn.
+plzn tls "dtls12/client-rsa-pss-cert-rsae-scheme" {
+  syntax 1.0
+  rfc 8446 section 4.2.3
+  chain: [rsa_pss]
+  uut client {
+    versions: [dtls12]
+    verify_prefs: [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  peer { capabilities: [ecdhe_rsa] }
+  matrix {
+    scheme in [rsa_pss_rsae_sha256, rsa_pss_rsae_sha384, rsa_pss_rsae_sha512]
+  }
+  flow handshake {
+    recv ClientHello { signature_algorithms: [$scheme] }
+    send ServerKeyExchange { signature_scheme: $scheme }
+  }
+  expect alert fatal/illegal_parameter
+  expect alert fatal/decode_error if boringssl
+}
